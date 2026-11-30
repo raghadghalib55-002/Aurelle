@@ -877,6 +877,7 @@ function validate() {
 }
 
 async function next() {
+  if (busy) return;
   E = validate();
   if (Object.keys(E).length) {
     go();
@@ -888,10 +889,13 @@ async function next() {
     scrollTo(0, 0);
     return;
   }
+  // Capture the completed Turnstile token BEFORE rerendering the form.
+  // go() recreates the widget and clears W.turnstile_token.
+  const submission = { ...W };
   busy = true;
   go();
   try {
-    const ref = await Svc.submit({ ...W });
+    const ref = await Svc.submit(submission);
     W = null;
     busy = false;
     location.hash = 'success-' + ref;
@@ -1181,8 +1185,13 @@ function go(focus) {
     o = (P[k] || P.nf)();
   }
 
+  // Remove an existing Turnstile instance before replacing its DOM node.
+  // Otherwise Cloudflare logs "Cannot find Widget" on later re-renders.
+  if (window.turnstile && document.getElementById('aurelle-turnstile')) {
+    try { window.turnstile.remove('#aurelle-turnstile'); } catch (_) {}
+  }
   $('#app').innerHTML = o;
-  if (k === 'order' && step === 4 && W && CONFIG.TURNSTILE_SITE_KEY) {
+  if (k === 'order' && step === 4 && W && !busy && CONFIG.TURNSTILE_SITE_KEY) {
     const target = document.getElementById('aurelle-turnstile');
     if (target && window.turnstile) {
       W.turnstile_token = '';
