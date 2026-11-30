@@ -927,8 +927,37 @@ function adminLogin() {
         <input id="pw" type="password" onkeydown="if(event.key==='Enter')alog()">
         <div class="err" id="pe" role="alert"></div>
         <p><button onclick="alog()">Sign in</button></p>
+        ${CONFIG.SB ? '<p style="margin-top:14px"><button type="button" class="o" onclick="sendPasswordRecovery()">Forgot password? / نسيت كلمة المرور؟</button></p><p id="recovery-msg" role="status" style="font-size:13px"></p>' : ''}
       </div>
     </div>`;
+}
+
+async function sendPasswordRecovery() {
+  const field = $('#em');
+  const target = $('#recovery-msg');
+  const email = field?.value.trim();
+  if (!target || !field) return;
+  if (!/^\S+@\S+\.\S+$/.test(email || '')) {
+    target.textContent = 'Enter your account email first. / أدخلي الإيميل أولًا.';
+    return;
+  }
+  target.textContent = 'Sending recovery instructions…';
+  try {
+    const redirect = new URL('reset-password.html', location.href).origin + '/reset-password.html';
+    const res = await fetch(CONFIG.SB + '/auth/v1/recover?redirect_to=' + encodeURIComponent(redirect), {
+      method: 'POST',
+      headers: { apikey: CONFIG.SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      target.textContent = data.msg || data.message || 'Could not send recovery email. Please try later.';
+      return;
+    }
+    target.textContent = 'If this account exists, recovery instructions will arrive by email. / إذا الحساب موجود، رح تصلك رسالة.';
+  } catch (_) {
+    target.textContent = 'Connection issue. Please try again.';
+  }
 }
 
 function adminDetail(r) {
