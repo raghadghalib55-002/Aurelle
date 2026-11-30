@@ -12,7 +12,7 @@ const CONFIG = {
   SB: 'https://orzpnlujxxxloqezipjn.supabase.co',
   SB_KEY: 'sb_publishable_xfN_CGrVwvmDgvjiN7eH5w_Ey0hVWOq',
   WHATSAPP: '',
-  TURNSTILE_SITE_KEY: '', // public Cloudflare Turnstile site key — set before accepting orders
+  TURNSTILE_SITE_KEY: '0x4AAAAAAGZQtLqpm8utjwGh', // public Cloudflare Turnstile site key — set before accepting orders
 };
 
 /* ---------- Images ---------- */
