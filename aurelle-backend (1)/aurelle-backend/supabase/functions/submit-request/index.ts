@@ -91,14 +91,14 @@ Deno.serve(async (req) => {
   // Request is saved. Now notify; a failed email never loses the request.
   let notified = false;
   try {
-    const { data: urls } = await sb.storage.from('dress-photos').createSignedUrls(paths, 60 * 60 * 24 * 7);
+    const { data: urls } = await sb.storage.from('dress-photos').createSignedUrls(paths, 60 * 60);
     const wa = s('wa').replace(/[^\d]/g, '');
     const html = `<div style="font-family:Georgia,serif;color:#49372C"><h2>New AURELLE request ${esc(ref)}</h2>
       <p><b>${esc(OCC[occ])}</b> · ${esc(s('pkg'))} · ${esc(s('lang', 20))}</p>
       <p><b>Names:</b> ${esc(s('names'))}<br><b>Event:</b> ${esc(s('date'))} ${esc(s('time', 20))} · ${esc(s('venue'))}<br><b>Wanted by:</b> ${esc(s('delivery'))}</p>
       <p><b>Preferences:</b> ${esc(s('prefs', 2000))}<br><b>Wording:</b> ${esc(s('wording', 3000))}</p>
       <p><b>Customer:</b> ${esc(s('name'))} · ${esc(s('email'))} · <a href="https://wa.me/${wa}">WhatsApp ${esc(s('wa', 30))}</a></p>
-      <p>Dress photos (private links, expire in 7 days):<br>${(urls ?? []).map((u, i) => `<a href="${esc(u.signedUrl)}">Photo ${i + 1}</a>`).join(' · ')}</p></div>`;
+      <p>Dress photos (private links, expire in 1 hour):<br>${(urls ?? []).map((u, i) => `<a href="${esc(u.signedUrl)}">Photo ${i + 1}</a>`).join(' · ')}</p></div>`;
     const r = await fetch('https://api.resend.com/emails', { method: 'POST',
       headers: { Authorization: `Bearer ${Deno.env.get('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: FROM, to: [ADMIN], reply_to: s('email'), subject: `New AURELLE request ${ref} — ${OCC[occ]}`, html }) });
