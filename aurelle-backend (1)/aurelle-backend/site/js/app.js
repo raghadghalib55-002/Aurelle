@@ -12,6 +12,7 @@ const CONFIG = {
   SB: 'https://orzpnlujxxxloqezipjn.supabase.co',
   SB_KEY: 'sb_publishable_xfN_CGrVwvmDgvjiN7eH5w_Ey0hVWOq',
   WHATSAPP: '',
+  TURNSTILE_SITE_KEY: '', // public Cloudflare Turnstile site key — set before accepting orders
 };
 
 /* ---------- Images ---------- */
@@ -244,7 +245,7 @@ const Svc = {
       const x = await fetch(U, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...r, website: '' }), // website = honeypot
+        body: JSON.stringify({ ...r, website: '', turnstile_token: r.turnstile_token || '' }),
       });
       if (!x.ok) throw new Error('http');
       const j = await x.json();
@@ -273,15 +274,16 @@ const Svc = {
     return r.ref;
   },
 
-  update(ref, fn) {
+  async update(ref, fn) {
     const a = this.all();
     const r = a.find((x) => x.ref === ref);
-    if (r) {
-      const n = r.payments.length;
-      fn(r);
-      if (CONFIG.SB) sbSave(r, n);
-      else this.save(a);
-    }
+    if (!r) throw new Error('Request not found');
+    const n = r.payments.length;
+    const draft = { ...r, payments: [...r.payments] };
+    fn(draft);
+    if (CONFIG.SB) await sbSave(draft, n);
+    else if (!this.save(a.map(x => x.ref === ref ? draft : x))) throw new Error('Local save failed');
+    Object.assign(r, draft);
     return a;
   },
 };
@@ -395,11 +397,7 @@ async function sbSave(r, n) {
       });
     }
   } catch (e) {
-    if (e.message !== 'auth') {
-      alert('Save failed (' + e.message + ') - reloading from the server.');
-      LOADED = false;
-      go();
-    }
+    throw e;
   }
 }
 
@@ -690,6 +688,7 @@ const newW = () => ({
   email: '',
   wa: '',
   agree: false,
+  turnstile_token: '',
 });
 
 const errMsg = (k) => (E[k] ? `<div class="err" role="alert">${E[k]}</div>` : '');
@@ -792,6 +791,8 @@ function wizardStep4() {
       'أوافق على سياسة الخصوصية والشروط (النص النهائي قيد الاعتماد).'
     )}</span></label>
     ${errMsg('agree')}
+    ${CONFIG.TURNSTILE_SITE_KEY ? '<div id="aurelle-turnstile" style="margin:16px 0"></div>' : `<p class="err">${L('Ordering is temporarily unavailable. Please contact AURELLE.', 'الطلبات غير متاحة مؤقتًا. يرجى التواصل مع أوريل.')}</p>`}
+    ${errMsg('turnstile_token')}
     ${errMsg('sub')}`;
 }
 
@@ -871,6 +872,7 @@ function validate() {
     if (W.wa && !/^[+\d][\d\s-]{6,}$/.test(W.wa)) e.wa = L('Enter a valid number.', 'أدخل رقمًا صحيحًا.');
   }
   if (step === 4 && !W.agree) e.agree = L('Please agree to continue.', 'يرجى الموافقة للمتابعة.');
+  if (step === 4 && (!CONFIG.TURNSTILE_SITE_KEY || !W.turnstile_token)) e.turnstile_token = L('Please complete the security check.', 'يرجى إكمال التحقق الأمني.');
   return e;
 }
 
@@ -895,6 +897,7 @@ async function next() {
     location.hash = 'success-' + ref;
   } catch (x) {
     busy = false;
+    W.turnstile_token = '';
     E = {
       sub: L(
         'We could not save your request. Nothing was submitted — please try again.',
@@ -1085,16 +1088,27 @@ function alogout() {
   go();
 }
 
-function upd(ref, fn, quiet) {
-  Svc.update(ref, fn);
-  if (!quiet) go();
+let adminSaving = false;
+async function upd(ref, fn, quiet) {
+  if (adminSaving) return;
+  adminSaving = true;
+  try {
+    await Svc.update(ref, fn);
+    if (!quiet) go();
+  } catch (e) {
+    alert('Save failed. Reloading from Supabase: ' + e.message);
+    LOADED = false;
+    await loadRows();
+  } finally { adminSaving = false; }
 }
 
-function pay(ref) {
-  const a = $('#pa').value;
-  if (!(Number(a) > 0)) return;
-  Svc.update(ref, (x) => {
-    x.payments.push({ amt: a, method: $('#pm').value || '—', date: new Date().toISOString().slice(0, 10) });
+async function pay(ref) {
+  if (adminSaving) return;
+  const amount = $('#pa').value;
+  const method = $('#pm').value || '—';
+  if (!(Number(amount) > 0)) return;
+  await upd(ref, (x) => {
+    x.payments.push({ amt: amount, method, date: new Date().toISOString().slice(0, 10) });
     if (x.status === 'Awaiting Payment') x.status = 'In Design';
   });
   go();
@@ -1168,6 +1182,18 @@ function go(focus) {
   }
 
   $('#app').innerHTML = o;
+  if (k === 'order' && step === 4 && W && CONFIG.TURNSTILE_SITE_KEY) {
+    const target = document.getElementById('aurelle-turnstile');
+    if (target && window.turnstile) {
+      W.turnstile_token = '';
+      window.turnstile.render(target, {
+        sitekey: CONFIG.TURNSTILE_SITE_KEY,
+        callback: token => { if (W) W.turnstile_token = token; },
+        'expired-callback': () => { if (W) W.turnstile_token = ''; },
+        'error-callback': () => { if (W) W.turnstile_token = ''; }
+      });
+    }
+  }
 
   if (focus) {
     const e = $('#' + focus);
