@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>AURELLE — The Art of Elegant Invitations</title>
+
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300&family=Amiri:wght@400;700&family=Tajawal:wght@200;300;400&family=Jost:wght@200;300;400&display=swap"
+      rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+  </head>
+
+  <body>
+    <!-- Demo banner (hidden when a backend is configured) -->
+    <div class="demo" id="demo"></div>
+
+    <!-- Top navigation -->
+    <nav>
+      <div class="w">
+        <a class="logo" href="#home">AURELLE</a>
+        <div class="links" id="links"></div>
+        <div><button class="o s" onclick="tg()" id="lg"></button></div>
+      </div>
+    </nav>
+
+    <!-- Mobile menu -->
+    <div class="mm" id="mm"></div>
+
+    <!-- Page content is rendered here by js/app.js -->
+    <main id="app"></main>
+
+    <footer>
+      <div class="w" id="foot"></div>
+    </footer>
+
+    <script src="js/app.js"></script>
+  </body>
+</html>
