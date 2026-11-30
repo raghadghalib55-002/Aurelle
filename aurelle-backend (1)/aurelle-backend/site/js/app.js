@@ -691,7 +691,7 @@ const newW = () => ({
   turnstile_token: '',
 });
 
-const errMsg = (k) => (E[k] ? `<div class="err" role="alert">${E[k]}</div>` : '');
+const errMsg = (k) => (E[k] ? `<div class="err" role="alert">${esc(E[k])}</div>` : '');
 
 /** Text input bound to W[k]. */
 const fv = (k, lb, type = 'text') => `
