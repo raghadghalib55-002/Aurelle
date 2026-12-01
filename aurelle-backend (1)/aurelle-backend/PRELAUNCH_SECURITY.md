@@ -48,6 +48,7 @@ The front end, the Edge Function and migration `005_integrity.sql` depend on eac
 
 1. **Database:** open `supabase/migrations/005_integrity.sql` and replace `__ADMIN_EMAIL__` with the admin login email (do not commit that edit). Run the whole file in the Supabase SQL Editor. It is a single transaction and aborts without changes if the admin user is not found.
 1b. **Portfolio:** run `supabase/migrations/006_portfolio.sql` (after 005). It creates the `portfolio_items` table, the public `portfolio` image bucket (separate from the private dress-photos bucket) and admin-only write rules, and seeds the three current pieces. Until it runs, the site keeps showing the built-in pieces.
+1c. **Package prices:** run `supabase/migrations/007_package_prices.sql` (after 005). It creates `package_prices` (public read, admin-only update). Set prices in the dashboard under **Packages**; the site shows them as “From …” on How it works and the order form. Empty = price hidden.
 2. **Edge Function:** `supabase functions deploy submit-request --no-verify-jwt`. Then confirm the `ADMIN_EMAIL` secret is set (`supabase secrets list`). The function no longer falls back to a hard-coded address, so without the secret no notification email is sent.
 3. **Front end:** push or merge the branch Render deploys from.
 4. **Smoke test:** submit one order, then as admin edit price, deadline and notes in quick succession, reload, record a payment, reload, then try an invalid status change (e.g. Delivered → Submitted). It must be refused.

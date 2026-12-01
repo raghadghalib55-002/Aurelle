@@ -466,3 +466,10 @@ tr.r:hover td { background: var(--bg); }
   .admin-tabs { margin-inline-start: 0; }
   .admin-tabs a { padding: var(--s2) var(--s3); }
 }
+
+/* Package prices */
+.pk-price { margin-top: var(--s3); font: 500 22px/28px var(--serif); color: var(--text-accent); }
+.pk-card { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+.pk-card .field { width: 100%; }
+.ok-text { color: #3d7a4f; }
+.err-text { color: #b3413a; }

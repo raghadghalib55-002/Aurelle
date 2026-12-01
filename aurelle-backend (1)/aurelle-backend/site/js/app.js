@@ -70,6 +70,30 @@ const PK = [
   ['Suite', 'Invitation plus companion pieces', 'دعوة مع قطع مكمّلة'],
 ];
 
+/* ---------- Package prices (set by the admin, stored in package_prices) ---------- */
+let PKP = {}; // { Signature: { price: 120, currency: 'JOD' }, ... }; price null = not shown
+let PKLOADED = false;
+const fmtPrice = (n) => (Number(n) % 1 ? Number(n).toFixed(2) : String(Number(n)));
+/** "From 120 JOD" for a package, or '' when no price is set. */
+const pkPrice = (name) => {
+  const p = PKP[name];
+  return p && p.price != null ? L('From ', 'يبدأ من ') + fmtPrice(p.price) + ' ' + (p.currency || 'JOD') : '';
+};
+async function loadPackages(rerender = true) {
+  if (!CONFIG.SB) return;
+  try {
+    const r = await fetch(CONFIG.SB + '/rest/v1/package_prices?select=package,price,currency', { headers: { apikey: CONFIG.SB_KEY } });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!Array.isArray(d)) return;
+    PKP = {};
+    d.forEach((x) => (PKP[x.package] = { price: x.price == null ? null : Number(x.price), currency: x.currency || 'JOD' }));
+    PKLOADED = true;
+    const k = (location.hash.slice(1) || 'home').split('-')[0];
+    if (rerender && ['how', 'order', 'admin'].includes(k)) go();
+  } catch (e) {}
+}
+
 const NAV = [
   ['portfolio', ['Portfolio', 'المعرض']],
   ['how', ['How it works', 'كيف نعمل']],
@@ -665,7 +689,7 @@ const P = {
             'يتم تأكيد السعر وعدد التعديلات ومدة التسليم لكل طلب بعد المراجعة.'), false, 'h1')}
         ${steps()}
         <div class="grid-3" style="width:100%">
-          ${PK.map((p) => `<div class="card pad"><div class="eyebrow">${L('Package', 'الباقة')}</div><h3 class="h-md" style="margin:8px 0">${esc(p[0])}</h3><p class="body-sm">${L(p[1], p[2])}</p></div>`).join('')}
+          ${PK.map((p) => `<div class="card pad"><div class="eyebrow">${L('Package', 'الباقة')}</div><h3 class="h-md" style="margin:8px 0">${esc(p[0])}</h3><p class="body-sm">${L(p[1], p[2])}</p>${pkPrice(p[0]) ? `<p class="pk-price">${esc(pkPrice(p[0]))}</p>` : ''}</div>`).join('')}
         </div>
         ${pricingNote()}
         ${CTA()}
@@ -889,7 +913,7 @@ function wizardStep1() {
     </div>
     <div class="group" role="radiogroup" aria-label="${L('Preferred package', 'الباقة المفضلة')}">
       <div class="group-head"><div class="group-label">${L('Preferred package', 'الباقة المفضلة')}</div><span class="caption">${L('Pricing is confirmed by AURELLE after review.', 'يؤكد السعر بعد المراجعة.')}</span></div>
-      <div class="opts">${PK.map((p) => optRow('pkg', W.pkg === p[0], `W.pkg='${p[0]}'`, esc(p[0]), L(p[1], p[2]))).join('')}</div>
+      <div class="opts">${PK.map((p) => optRow('pkg', W.pkg === p[0], `W.pkg='${p[0]}'`, esc(p[0]), L(p[1], p[2]) + (pkPrice(p[0]) ? ' · ' + esc(pkPrice(p[0])) : ''))).join('')}</div>
       ${errMsg('pkg')}
     </div>`;
 }
@@ -1262,7 +1286,8 @@ function adminDetail(r) {
           </div>
           <p class="caption">Accept / Decline are available while a request is Submitted or Under Review.</p>
           <div class="row2">
-            <div class="field"><label for="pp">Agreed price (${cur})</label><input id="pp" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r.price)}" onchange="upd(${R},x=>x.price=this.value,1)"></div>
+            <div class="field"><label for="pp">Agreed price (${cur})</label><input id="pp" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r.price)}" onchange="upd(${R},x=>x.price=this.value,1)">${r.price === '' && PKP[r.pkg] && PKP[r.pkg].price != null
+              ? `<button class="btn ghost sm" type="button" onclick="upd(${R},x=>x.price='${fmtPrice(PKP[r.pkg].price)}',1)">Use ${esc(r.pkg)} price (${esc(fmtPrice(PKP[r.pkg].price))})</button>` : ''}</div>
             <div class="field"><label for="pd">Deadline</label><input id="pd" type="date" value="${esc(r.deadline)}" onchange="upd(${R},x=>x.deadline=this.value,1)"></div>
           </div>
           <div class="field">
@@ -1354,6 +1379,7 @@ const adminShell = (inner, signedIn = true) => `
     ${signedIn ? `<nav class="admin-tabs" aria-label="Admin sections">
       <a href="#admin"${ADMIN_TAB === 'requests' ? ' aria-current="page"' : ''}>Requests</a>
       <a href="#admin-portfolio"${ADMIN_TAB === 'portfolio' ? ' aria-current="page"' : ''}>Portfolio</a>
+      <a href="#admin-packages"${ADMIN_TAB === 'packages' ? ' aria-current="page"' : ''}>Packages</a>
     </nav>` : ''}
     ${signedIn ? `<button class="btn ghost" onclick="alogout()">${ico('log-out')} Sign out</button>` : '<a class="btn ghost" href="#home">Back to site</a>'}
   </div></div>
@@ -1370,6 +1396,10 @@ function admin(id) {
     }
     return adminShell(id === 'portfolio' ? portfolioAdmin() : portfolioEditor(id.slice('portfolio-'.length)));
   }
+  if (id === 'packages') {
+    ADMIN_TAB = 'packages';
+    return adminShell(packagesAdmin());
+  }
   ADMIN_TAB = 'requests';
   const all = Svc.all();
   if (id) {
@@ -1377,6 +1407,55 @@ function admin(id) {
     return adminShell(r ? adminDetail(r) : '<div class="alert error">' + ico('alert-circle') + '<span>Request not found.</span></div>');
   }
   return adminShell(adminList(all));
+}
+
+/* ---------- Admin: package prices ---------- */
+let PKMSG = {};
+function packagesAdmin() {
+  if (CONFIG.SB && !PKLOADED) loadPackages();
+  return `
+      <div class="admin-head"><h1>Packages</h1></div>
+      <p class="body-sm">Set the starting price for each package. It is shown on the website (How it works and the order form) as “From …”. Leave it empty to hide the price.</p>
+      <div class="pf-grid">
+        ${PK.map((p, i) => {
+          const cur = (PKP[p[0]] && PKP[p[0]].currency) || 'JOD';
+          const v = PKP[p[0]] && PKP[p[0]].price != null ? fmtPrice(PKP[p[0]].price) : '';
+          const m = PKMSG[p[0]];
+          return `
+          <section class="card pad pk-card">
+            <div class="eyebrow">Package</div>
+            <h2 class="h-md">${esc(p[0])}</h2>
+            <p class="body-sm">${esc(p[1])}</p>
+            <div class="field">
+              <label for="pkp-${i}">Starting price (${esc(cur)})</label>
+              <input id="pkp-${i}" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(v)}" placeholder="Not shown">
+            </div>
+            <button class="btn" onclick="pkSave(${i})">Save price</button>
+            ${m ? `<p class="caption ${m.ok ? 'ok-text' : 'err-text'}" role="status">${esc(m.t)}</p>` : ''}
+          </section>`;
+        }).join('')}
+      </div>`;
+}
+
+async function pkSave(i) {
+  const name = PK[i][0];
+  const raw = String(document.getElementById('pkp-' + i).value || '').trim();
+  if (raw !== '' && !/^\d+(\.\d{1,2})?$/.test(raw)) {
+    PKMSG[name] = { ok: false, t: 'Price must be a number with at most 2 decimals.' };
+    return go();
+  }
+  try {
+    const d = await sbf('/rest/v1/package_prices?package=eq.' + encodeURIComponent(name), {
+      method: 'PATCH', body: JSON.stringify({ price: raw === '' ? null : Number(raw) }), headers: { Prefer: 'return=representation' },
+    });
+    if (!Array.isArray(d) || !d.length) throw new Error('not saved (no permission or missing row — run migration 007)');
+    PKP[name] = { price: d[0].price == null ? null : Number(d[0].price), currency: d[0].currency || 'JOD' };
+    PKMSG[name] = { ok: true, t: raw === '' ? 'Saved — price hidden on the website.' : 'Saved ✓' };
+  } catch (e) {
+    if (e.message === 'auth') return;
+    PKMSG[name] = { ok: false, t: 'Not saved: ' + (/package_prices|PGRST205|42P01/.test(e.message) ? 'run supabase/migrations/007_package_prices.sql first.' : friendlyDbError(e.message)) };
+  }
+  go();
 }
 
 /* ---------- Admin: portfolio ---------- */
@@ -1937,3 +2016,4 @@ addEventListener('hashchange', () => {
 
 go();
 loadPortfolio();
+loadPackages();
