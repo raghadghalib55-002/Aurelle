@@ -47,6 +47,7 @@ Do not configure this as a Node Web Service; `site/` is static, while backend co
 The front end, the Edge Function and migration `005_integrity.sql` depend on each other. Deploy them together, in this order, during a quiet period:
 
 1. **Database:** open `supabase/migrations/005_integrity.sql` and replace `__ADMIN_EMAIL__` with the admin login email (do not commit that edit). Run the whole file in the Supabase SQL Editor. It is a single transaction and aborts without changes if the admin user is not found.
+1b. **Portfolio:** run `supabase/migrations/006_portfolio.sql` (after 005). It creates the `portfolio_items` table, the public `portfolio` image bucket (separate from the private dress-photos bucket) and admin-only write rules, and seeds the three current pieces. Until it runs, the site keeps showing the built-in pieces.
 2. **Edge Function:** `supabase functions deploy submit-request --no-verify-jwt`. Then confirm the `ADMIN_EMAIL` secret is set (`supabase secrets list`). The function no longer falls back to a hard-coded address, so without the secret no notification email is sent.
 3. **Front end:** push or merge the branch Render deploys from.
 4. **Smoke test:** submit one order, then as admin edit price, deadline and notes in quick succession, reload, record a payment, reload, then try an invalid status change (e.g. Delivered → Submitted). It must be refused.
@@ -69,3 +70,10 @@ What changed:
 - **Resend:** verify a sending domain and set the `FROM_EMAIL` secret.
 - **Content:** publish the final privacy policy, terms, refund/revision policy and contact details (the site still shows placeholders).
 - **Cleanup:** delete the test orders and the QA TEST payment before launch.
+
+## Portfolio manager (admin)
+
+Admin → **Portfolio** tab:
+- **Add a piece:** English/Arabic title and story, occasion, a web address name (e.g. `golden-tulle` → `#work-golden-tulle`), an invitation image (required) and a dress image (optional). Images are resized to max 2000 px.
+- **Edit, Hide/Publish, ↑/↓ to reorder.** Delete is inside Edit. The first three published pieces appear on the home page.
+- Only the admin (`public.is_admin()`) can write. Visitors only see published pieces. Replaced or deleted images are removed from storage.

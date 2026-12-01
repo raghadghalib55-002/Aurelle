@@ -110,7 +110,7 @@ const STT = [
 /** Main path shown as a timeline on the tracking page. */
 const PATH = ['Submitted', 'Under Review', 'Awaiting Payment', 'In Design', 'Preview Sent', 'Approved', 'Delivered'];
 
-const WORKS = [
+const WORKS_BUILTIN = [
   {
     id: 'pink',
     occ: 2,
@@ -139,6 +139,41 @@ const WORKS = [
     ],
   },
 ];
+
+/* ---------- Portfolio (database-backed, built-in fallback) ---------- */
+let WORKS = WORKS_BUILTIN.map((w) => ({ ...w, inv: IMG.inv[w.id], dress: IMG.dress[w.id], published: true }));
+let PORTF_ALL = []; // admin: every item, including hidden ones
+let PLOADED = false;
+let PE = null; // admin portfolio editor state
+
+/** Public URL for a portfolio image path (bucket file or built-in site image). */
+const portfolioUrl = (path) =>
+  !path ? '' : path.startsWith('images/') ? path
+    : CONFIG.SB + '/storage/v1/object/public/portfolio/' + path.split('/').map(encodeURIComponent).join('/');
+
+const fromRow = (x) => ({
+  uuid: x.id, id: x.slug, occ: x.occasion,
+  t: [x.title_en, x.title_ar || x.title_en], s: [x.story_en, x.story_ar || x.story_en],
+  inv: portfolioUrl(x.invitation_path), dress: portfolioUrl(x.dress_path),
+  invPath: x.invitation_path, dressPath: x.dress_path || '', published: x.published, sort: x.sort_order,
+});
+
+/** Load published items for the public pages. Keeps the built-in items if the table does not exist yet. */
+async function loadPortfolio() {
+  if (!CONFIG.SB) return;
+  try {
+    const r = await fetch(CONFIG.SB + '/rest/v1/portfolio_items?select=*&published=eq.true&order=sort_order.asc,created_at.desc', {
+      headers: { apikey: CONFIG.SB_KEY },
+    });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (Array.isArray(d)) {
+      WORKS = d.map(fromRow);
+      const k = (location.hash.slice(1) || 'home').split('-')[0];
+      if (['home', 'portfolio', 'work'].includes(k)) go();
+    }
+  } catch (e) {}
+}
 
 const FAQ = [
   [
@@ -485,11 +520,11 @@ const secHead = (eyebrow, title, body, start, tag = 'h2') => `
   </div>`;
 
 const card = (w) => `
-  <a class="pcard" href="#work-${w.id}">
-    <div class="art"><img src="${IMG.inv[w.id]}" alt="${esc(L(w.t[0], w.t[1]))}" loading="lazy"></div>
+  <a class="pcard" href="#work-${esc(w.id)}">
+    <div class="art"><img src="${esc(w.inv)}" alt="${esc(L(w.t[0], w.t[1]))}" loading="lazy"></div>
     <div class="meta">
       <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
-      <h3>${L(w.t[0], w.t[1])}</h3>
+      <h3>${esc(L(w.t[0], w.t[1]))}</h3>
       <span class="more">${L('View the story', 'اقرأ القصة')} ${ico('arrow-right', 'flip')}</span>
     </div>
   </a>`;
@@ -543,7 +578,7 @@ const P = {
         ${secHead(L('Portfolio', 'المعرض'), L('Recent commissions', 'من أحدث أعمالنا'),
           L('Each piece begins with fabric, texture and silhouette — then becomes paper, motion and type.',
             'كل قطعة تبدأ من القماش والملمس والقصّة — ثم تتحول إلى ورق وحركة وخط.'))}
-        <div class="cards">${WORKS.map(card).join('')}</div>
+        <div class="cards">${WORKS.slice(0, 3).map(card).join('')}</div>
         <a class="btn secondary" href="#portfolio">${L('View full portfolio', 'شاهد المعرض كاملًا')}</a>
       </div>
     </section>
@@ -583,7 +618,8 @@ const P = {
     </section>`,
 
   portfolio: () => {
-    const filters = [['All', 'الكل'], ...OCC.slice(0, 3)];
+    const used = OCC.map((o, i) => i).filter((i) => WORKS.some((w) => w.occ === i));
+    const filters = [[-1, ['All', 'الكل']], ...used.map((i) => [i, OCC[i]])];
     const list = WORKS.filter((w) => filt < 0 || w.occ === filt);
     return `
     <section class="band">
@@ -592,7 +628,7 @@ const P = {
           L('Each piece begins with fabric, texture and silhouette — translated into paper, motion and type.',
             'كل قطعة تبدأ من القماش والملمس والقصّة — وتُترجم إلى ورق وحركة وخط.'), false, 'h1')}
         <div class="chips" role="group" aria-label="${L('Filter by occasion', 'تصفية حسب المناسبة')}">
-          ${filters.map((o, i) => `<button class="chip ${filt === i - 1 ? 'on' : ''}" aria-pressed="${filt === i - 1}" onclick="filt=${i - 1};go()">${L(o[0], o[1])}</button>`).join('')}
+          ${filters.map(([v, o]) => `<button class="chip ${filt === v ? 'on' : ''}" aria-pressed="${filt === v}" onclick="filt=${v};go()">${L(o[0], o[1])}</button>`).join('')}
         </div>
         ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<p class="lead">${L('No invitations in this category yet.', 'لا توجد دعوات في هذه الفئة بعد.')}</p>`}
       </div>
@@ -606,14 +642,14 @@ const P = {
     <div class="w">
       <p style="padding-top:var(--s8)"><a class="btn ghost" href="#portfolio">${ico('arrow-left', 'flip')} ${L('Portfolio', 'المعرض')}</a></p>
       <section class="work">
-        <div class="pair">
-          <img src="${IMG.dress[id]}" alt="${L('Inspiration dress', 'فستان الإلهام')}">
-          <img src="${IMG.inv[id]}" alt="${L('Invitation', 'الدعوة')}">
+        <div class="pair"${w.dress ? '' : ' style="grid-template-columns:1fr"'}>
+          ${w.dress ? `<img src="${esc(w.dress)}" alt="${L('Inspiration dress', 'فستان الإلهام')}">` : ''}
+          <img src="${esc(w.inv)}" alt="${L('Invitation', 'الدعوة')}">
         </div>
         <div class="copy">
           <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
-          <h1 class="h-lg">${L(w.t[0], w.t[1])}</h1>
-          <p class="lead">${L(w.s[0], w.s[1])}</p>
+          <h1 class="h-lg">${esc(L(w.t[0], w.t[1]))}</h1>
+          <p class="lead">${esc(L(w.s[0], w.s[1]))}</p>
           <p class="caption">${L('Names and details on sample designs are placeholders.', 'الأسماء والتفاصيل في النماذج للعرض فقط.')}</p>
           <div>${CTA()}</div>
         </div>
@@ -1315,18 +1351,299 @@ const adminShell = (inner, signedIn = true) => `
       <a class="logo" href="#admin"><img class="logo-img sm" src="images/logo-header.png" alt="AURELLE" width="670" height="349"></a>
       <span class="vr"></span><span class="eyebrow">Atelier admin</span>
     </div>
+    ${signedIn ? `<nav class="admin-tabs" aria-label="Admin sections">
+      <a href="#admin"${ADMIN_TAB === 'requests' ? ' aria-current="page"' : ''}>Requests</a>
+      <a href="#admin-portfolio"${ADMIN_TAB === 'portfolio' ? ' aria-current="page"' : ''}>Portfolio</a>
+    </nav>` : ''}
     ${signedIn ? `<button class="btn ghost" onclick="alogout()">${ico('log-out')} Sign out</button>` : '<a class="btn ghost" href="#home">Back to site</a>'}
   </div></div>
   ${signedIn ? `<div class="admin-body">${inner}</div>` : inner}`;
 
+let ADMIN_TAB = 'requests';
 function admin(id) {
   if (!isAdmin()) return adminShell(adminLogin(), false);
+  if (id === 'portfolio' || id.startsWith('portfolio-')) {
+    ADMIN_TAB = 'portfolio';
+    if (CONFIG.SB && !PLOADED) {
+      loadAdminPortfolio();
+      return adminShell('<p class="lead" role="status">Loading portfolio…</p>');
+    }
+    return adminShell(id === 'portfolio' ? portfolioAdmin() : portfolioEditor(id.slice('portfolio-'.length)));
+  }
+  ADMIN_TAB = 'requests';
   const all = Svc.all();
   if (id) {
     const r = all.find((x) => x.ref === id);
     return adminShell(r ? adminDetail(r) : '<div class="alert error">' + ico('alert-circle') + '<span>Request not found.</span></div>');
   }
   return adminShell(adminList(all));
+}
+
+/* ---------- Admin: portfolio ---------- */
+let pLoading = false;
+async function loadAdminPortfolio() {
+  if (pLoading) return;
+  pLoading = true;
+  try {
+    const d = await sbf('/rest/v1/portfolio_items?select=*&order=sort_order.asc,created_at.desc');
+    PORTF_ALL = d.map(fromRow);
+    LOADERR = '';
+  } catch (e) {
+    PORTF_ALL = [];
+    if (e.message !== 'auth') LOADERR = /portfolio_items|PGRST205|42P01/.test(e.message)
+      ? 'The portfolio table does not exist yet — run supabase/migrations/006_portfolio.sql first.'
+      : 'Could not load the portfolio (' + String(e.message).slice(0, 160) + ').';
+  }
+  PLOADED = true;
+  pLoading = false;
+  go();
+}
+
+function portfolioAdmin() {
+  const items = PORTF_ALL;
+  return `
+      <div class="admin-head">
+        <h1>Portfolio</h1>
+        <span class="count">${items.filter((w) => w.published).length} published · ${items.length} total</span>
+        <span class="sp"></span>
+        <a class="btn" href="#admin-portfolio-new">${ico('plus')} Add a piece</a>
+      </div>
+      ${LOADERR ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${esc(LOADERR)}</span></div>` : ''}
+      <p class="body-sm">Published pieces appear on the website in this order. The first three are shown on the home page.</p>
+      <div class="pf-grid">
+        ${items.map((w, i) => {
+          const U = jsAttr(w.uuid);
+          return `
+          <article class="card pf-item${w.published ? '' : ' hidden-item'}">
+            <img class="pf-thumb" src="${esc(w.inv)}" alt="" loading="lazy">
+            <div class="pf-meta">
+              <div class="eyebrow">${esc(OCC[w.occ] ? OCC[w.occ][0] : '')}</div>
+              <h3 class="h-sm">${esc(w.t[0])}</h3>
+              <p class="caption" dir="rtl">${esc(w.t[1])}</p>
+              <span class="badge ${w.published ? 'st-approved' : 'st-cancelled'}">${w.published ? 'Published' : 'Hidden'}</span>
+            </div>
+            <div class="pf-actions">
+              <a class="btn secondary sm" href="#admin-portfolio-${esc(w.id)}">Edit</a>
+              <button class="btn ghost sm" onclick="pfToggle(${U})">${w.published ? 'Hide' : 'Publish'}</button>
+              <button class="btn ghost sm" aria-label="Move up" ${i === 0 ? 'disabled' : `onclick="pfMove(${U},-1)"`}>↑</button>
+              <button class="btn ghost sm" aria-label="Move down" ${i === items.length - 1 ? 'disabled' : `onclick="pfMove(${U},1)"`}>↓</button>
+            </div>
+          </article>`;
+        }).join('') || '<p class="lead">No pieces yet — add your first one.</p>'}
+      </div>`;
+}
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+const slugify = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+function portfolioEditor(key) {
+  const w = key === 'new' ? null : PORTF_ALL.find((x) => x.id === key);
+  if (key !== 'new' && !w) return `<div class="alert error">${ico('alert-circle')}<span>Portfolio piece not found.</span></div>`;
+  if (!PE || PE.key !== key) {
+    PE = {
+      key, uuid: w ? w.uuid : null,
+      d: w ? { slug: w.id, occ: w.occ, te: w.t[0], ta: w.t[1] === w.t[0] ? '' : w.t[1], se: w.s[0], sa: w.s[1] === w.s[0] ? '' : w.s[1], published: w.published, sort: w.sort }
+           : { slug: '', occ: 2, te: '', ta: '', se: '', sa: '', published: true, sort: (PORTF_ALL.reduce((m, x) => Math.max(m, x.sort), 0) || 0) + 1 },
+      old: w ? { inv: w.invPath, dress: w.dressPath } : { inv: '', dress: '' },
+      inv: null, dress: null, removeDress: false, busy: false, err: '',
+    };
+  }
+  const d = PE.d;
+  const invSrc = PE.inv || (w && w.inv) || '';
+  const dressSrc = PE.removeDress ? '' : PE.dress || (w && w.dress) || '';
+  const tf = (id, label, val, attrs = '') => `<div class="field"><label for="${id}">${label}</label><input id="${id}" value="${esc(val)}" ${attrs}></div>`;
+  const ta = (id, label, val, attrs = '') => `<div class="field"><label for="${id}">${label}</label><textarea id="${id}" rows="4" ${attrs}>${esc(val)}</textarea></div>`;
+  return `
+      <p><a class="btn ghost" href="#admin-portfolio" onclick="PE=null">${ico('arrow-left-accent', 'flip')} Portfolio</a></p>
+      <div class="admin-head"><h1>${w ? 'Edit piece' : 'Add a piece'}</h1></div>
+      <div class="admin-cols">
+        <section class="card">
+          <div class="row2">
+            ${tf('pe-te', 'Title (English) *', d.te, `maxlength="80" oninput="PE.d.te=this.value${w ? '' : ";if(!PE.slugTouched){PE.d.slug=slugify(this.value);document.getElementById('pe-slug').value=PE.d.slug}"}"`)}
+            ${tf('pe-ta', 'Title (Arabic)', d.ta, 'maxlength="80" dir="rtl" oninput="PE.d.ta=this.value"')}
+          </div>
+          <div class="row2">
+            <div class="field"><label for="pe-occ">Occasion</label>
+              <select id="pe-occ" onchange="PE.d.occ=Number(this.value)">${OCC.map((o, i) => `<option value="${i}" ${d.occ === i ? 'selected' : ''}>${o[0]} · ${o[1]}</option>`).join('')}</select>
+            </div>
+            ${tf('pe-slug', 'Web address name', d.slug, 'maxlength="40" dir="ltr" oninput="PE.slugTouched=true;PE.d.slug=this.value.toLowerCase()" aria-describedby="pe-slug-help"')}
+          </div>
+          <p class="help" id="pe-slug-help" style="margin-top:-12px">Lower-case letters, numbers and dashes — used in the link, e.g. <span dir="ltr">#work-golden-tulle</span>.</p>
+          ${ta('pe-se', 'Story (English)', d.se, 'maxlength="1200" oninput="PE.d.se=this.value"')}
+          ${ta('pe-sa', 'Story (Arabic)', d.sa, 'maxlength="1200" dir="rtl" oninput="PE.d.sa=this.value"')}
+          <label class="check"><input type="checkbox" ${d.published ? 'checked' : ''} onchange="PE.d.published=this.checked"> <span>Published (visible on the website)</span></label>
+        </section>
+        <section class="card raised">
+          <h2 class="h-sm">Images</h2>
+          <div class="group" style="gap:var(--s3)">
+            <div class="group-label">Invitation image *</div>
+            ${invSrc ? `<img class="pf-preview" src="${esc(invSrc)}" alt="Invitation preview">` : ''}
+            <label class="dropzone">${ico('camera')}<b>${invSrc ? 'Replace invitation image' : 'Choose invitation image'}</b><span class="caption">JPG, PNG or WebP · up to 15 MB</span>
+              <input class="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onchange="peFile('inv',this.files[0])"></label>
+          </div>
+          <div class="group" style="gap:var(--s3)">
+            <div class="group-label">Dress image (optional)</div>
+            ${dressSrc ? `<img class="pf-preview" src="${esc(dressSrc)}" alt="Dress preview"><button class="btn ghost sm" onclick="PE.removeDress=true;PE.dress=null;go()">Remove dress image</button>` : ''}
+            <label class="dropzone">${ico('camera')}<b>${dressSrc ? 'Replace dress image' : 'Choose dress image'}</b><span class="caption">Shown next to the invitation on the story page</span>
+              <input class="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onchange="peFile('dress',this.files[0])"></label>
+          </div>
+          ${PE.err ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${esc(PE.err)}</span></div>` : ''}
+          <button class="btn block" ${PE.busy ? 'disabled aria-busy="true"' : ''} onclick="peSave()">${PE.busy ? 'Saving…' : w ? 'Save changes' : 'Add to portfolio'}</button>
+          ${w ? `<button class="btn ghost block" ${PE.busy ? 'disabled' : ''} onclick="peDelete()">Delete this piece</button>` : ''}
+        </section>
+      </div>`;
+}
+
+/** Resize a chosen image to max 2000 px (JPEG) for the editor. */
+function peFile(which, f) {
+  if (!f) return;
+  if (!/^image\/(jpe?g|png|webp)$/.test(f.type) || f.size > 15e6) {
+    PE.err = 'Please choose a JPG, PNG or WebP image under 15 MB.';
+    return go();
+  }
+  const r = new FileReader();
+  r.onload = () => {
+    const i = new Image();
+    i.onload = () => {
+      const k = Math.min(1, 2000 / Math.max(i.width, i.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(i.width * k);
+      c.height = Math.round(i.height * k);
+      c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+      let q = 0.9;
+      let url = c.toDataURL('image/jpeg', q);
+      while (url.length > 6_500_000 && q > 0.5) url = c.toDataURL('image/jpeg', (q -= 0.1));
+      PE[which] = url;
+      if (which === 'dress') PE.removeDress = false;
+      PE.err = '';
+      go();
+    };
+    i.onerror = () => { PE.err = 'Could not read that image.'; go(); };
+    i.src = r.result;
+  };
+  r.readAsDataURL(f);
+}
+
+const dataUrlToBlob = (u) => {
+  const [head, b64] = u.split(',');
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: head.slice(5, head.indexOf(';')) });
+};
+const newUuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2));
+
+async function uploadPortfolioImage(slug, dataUrl) {
+  const path = `${slug}/${newUuid()}.jpg`;
+  await sbf('/storage/v1/object/portfolio/' + path, {
+    method: 'POST', body: dataUrlToBlob(dataUrl), headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'false' },
+  });
+  return path;
+}
+async function deletePortfolioImages(paths) {
+  const bucketFiles = paths.filter((x) => x && !x.startsWith('images/'));
+  if (!bucketFiles.length) return;
+  try {
+    await sbf('/storage/v1/object/portfolio', { method: 'DELETE', body: JSON.stringify({ prefixes: bucketFiles }) });
+  } catch (e) {} // best effort: an orphaned public image is harmless
+}
+
+async function peSave() {
+  if (!PE || PE.busy) return;
+  const d = PE.d;
+  d.slug = d.slug.trim();
+  const errs = [];
+  if (!d.te.trim()) errs.push('an English title');
+  if (!SLUG_RE.test(d.slug)) errs.push('a web address name (2–40 lower-case letters, numbers or dashes)');
+  if (!PE.inv && !PE.old.inv) errs.push('an invitation image');
+  if (PORTF_ALL.some((x) => x.id === d.slug && x.uuid !== PE.uuid)) errs.push('a web address name that is not already used');
+  if (errs.length) { PE.err = 'Please add ' + errs.join(', ') + '.'; return go(); }
+
+  PE.busy = true; PE.err = ''; go();
+  const uploaded = [];
+  try {
+    const invPath = PE.inv ? await uploadPortfolioImage(d.slug, PE.inv) : PE.old.inv;
+    if (PE.inv) uploaded.push(invPath);
+    let dressPath = PE.removeDress ? null : PE.old.dress || null;
+    if (PE.dress) { dressPath = await uploadPortfolioImage(d.slug, PE.dress); uploaded.push(dressPath); }
+    const row = {
+      slug: d.slug, occasion: d.occ, title_en: d.te.trim(), title_ar: d.ta.trim(),
+      story_en: d.se.trim(), story_ar: d.sa.trim(), invitation_path: invPath, dress_path: dressPath,
+      published: !!d.published, sort_order: Number(d.sort) || 0,
+    };
+    if (PE.uuid) {
+      await sbf('/rest/v1/portfolio_items?id=eq.' + encodeURIComponent(PE.uuid), { method: 'PATCH', body: JSON.stringify(row), headers: { Prefer: 'return=minimal' } });
+    } else {
+      await sbf('/rest/v1/portfolio_items', { method: 'POST', body: JSON.stringify(row), headers: { Prefer: 'return=minimal' } });
+    }
+    // Remove images that were replaced or removed.
+    const stale = [];
+    if (PE.inv && PE.old.inv) stale.push(PE.old.inv);
+    if ((PE.dress || PE.removeDress) && PE.old.dress) stale.push(PE.old.dress);
+    await deletePortfolioImages(stale);
+    PE = null;
+    PLOADED = false;
+    loadPortfolio();
+    location.hash = 'admin-portfolio';
+  } catch (e) {
+    await deletePortfolioImages(uploaded);
+    PE.busy = false;
+    PE.err = 'Not saved: ' + friendlyDbError(e.message);
+    go();
+  }
+}
+
+async function peDelete() {
+  if (!PE || !PE.uuid || PE.busy) return;
+  if (!confirm(`Delete "${PE.d.te}" from the portfolio? This cannot be undone.`)) return;
+  PE.busy = true; go();
+  try {
+    await sbf('/rest/v1/portfolio_items?id=eq.' + encodeURIComponent(PE.uuid), { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+    await deletePortfolioImages([PE.old.inv, PE.old.dress]);
+    PE = null;
+    PLOADED = false;
+    loadPortfolio();
+    location.hash = 'admin-portfolio';
+  } catch (e) {
+    PE.busy = false;
+    PE.err = 'Not deleted: ' + friendlyDbError(e.message);
+    go();
+  }
+}
+
+async function pfToggle(uuid) {
+  const w = PORTF_ALL.find((x) => x.uuid === uuid);
+  if (!w) return;
+  try {
+    await sbf('/rest/v1/portfolio_items?id=eq.' + encodeURIComponent(uuid), { method: 'PATCH', body: JSON.stringify({ published: !w.published }), headers: { Prefer: 'return=minimal' } });
+  } catch (e) {
+    alert('Not saved: ' + friendlyDbError(e.message));
+  }
+  PLOADED = false;
+  loadPortfolio();
+  go();
+}
+
+async function pfMove(uuid, dir) {
+  const i = PORTF_ALL.findIndex((x) => x.uuid === uuid);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= PORTF_ALL.length) return;
+  // Renumber everything so the order is unambiguous, then swap the two.
+  const order = PORTF_ALL.map((x) => x.uuid);
+  [order[i], order[j]] = [order[j], order[i]];
+  try {
+    for (let k = 0; k < order.length; k++) {
+      const cur = PORTF_ALL.find((x) => x.uuid === order[k]);
+      if (cur.sort !== k + 1) {
+        await sbf('/rest/v1/portfolio_items?id=eq.' + encodeURIComponent(order[k]), { method: 'PATCH', body: JSON.stringify({ sort_order: k + 1 }), headers: { Prefer: 'return=minimal' } });
+      }
+    }
+  } catch (e) {
+    alert('Not saved: ' + friendlyDbError(e.message));
+  }
+  PLOADED = false;
+  loadPortfolio();
+  go();
 }
 
 async function alog() {
@@ -1373,6 +1690,9 @@ function alogout() {
   } catch (e) {}
   LOADED = false;
   ROWS = [];
+  PLOADED = false;
+  PORTF_ALL = [];
+  PE = null;
   go();
 }
 
@@ -1616,3 +1936,4 @@ addEventListener('hashchange', () => {
 });
 
 go();
+loadPortfolio();
