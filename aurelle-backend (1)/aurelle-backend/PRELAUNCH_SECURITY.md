@@ -41,3 +41,31 @@
 - Publish Directory: `site`
 
 Do not configure this as a Node Web Service; `site/` is static, while backend code runs on Supabase.
+
+## Audit fixes (2026-11-30) — deploy in this order
+
+The front end, the Edge Function and migration `005_integrity.sql` depend on each other. Deploy them together, in this order, during a quiet period:
+
+1. **Database:** open `supabase/migrations/005_integrity.sql` and replace `__ADMIN_EMAIL__` with the admin login email (do not commit that edit). Run the whole file in the Supabase SQL Editor. It is a single transaction and aborts without changes if the admin user is not found.
+2. **Edge Function:** `supabase functions deploy submit-request --no-verify-jwt`. Then confirm the `ADMIN_EMAIL` secret is set (`supabase secrets list`). The function no longer falls back to a hard-coded address, so without the secret no notification email is sent.
+3. **Front end:** push or merge the branch Render deploys from.
+4. **Smoke test:** submit one order, then as admin edit price, deadline and notes in quick succession, reload, record a payment, reload, then try an invalid status change (e.g. Delivered → Submitted). It must be refused.
+
+What changed:
+- Admin access is checked by user id (`public.admins`), not by the e-mail claim.
+- `price` is numeric with a `currency` column. Statuses are constrained, and transitions are enforced by a trigger (Delivered is final, In Design requires a payment, Delivered requires full payment).
+- Payments are an append-only ledger (payments and refunds) written only through the `record_payment()` RPC. The RPC is atomic and idempotent, so a retry can never duplicate a payment.
+- `request_events` keeps an audit trail of status, price, deadline, notes, payment and refund changes.
+- Admin UI: edits are queued instead of silently dropped, with a visible "Saving… / All changes saved" state. The session refreshes automatically, and logout revokes the session server-side. The UI shows balance due and overpayment and only offers valid next statuses.
+- Order form: past dates and a delivery date after the event are rejected (client and server). Photos are kept at up to 1600 px instead of 480 px. Each failure gets a clear bilingual error message, and Turnstile failures show guidance.
+- Edge Function: Turnstile is verified before the photos are decoded, and references now have 8 random characters (e.g. `AUR-2612-7KQ3MXR2`) with collision retry. The admin email links to the dashboard. The rate limit is 10 attempts/hour/IP, because failed attempts also count.
+
+### Dashboard-only steps (cannot be done from code)
+
+- **Supabase → Authentication → SMTP:** configure custom SMTP (e.g. Resend SMTP with a verified domain). The built-in sender's hourly limit blocks password recovery.
+- **Supabase → Authentication → URL Configuration:** add `https://<site>/reset-password.html` to the allowed redirect URLs.
+- **Supabase → Authentication → MFA:** enable TOTP and enrol the admin. Then switch `public.is_admin()` to the `aal2` variant shown in `005_integrity.sql`, and add an MFA prompt to the admin login.
+- **Render → Static Site → Headers** (path `/*`): `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`. A full Content-Security-Policy needs the inline `onclick` handlers removed first.
+- **Resend:** verify a sending domain and set the `FROM_EMAIL` secret.
+- **Content:** publish the final privacy policy, terms, refund/revision policy and contact details (the site still shows placeholders).
+- **Cleanup:** delete the test orders and the QA TEST payment before launch.

@@ -16,6 +16,7 @@ const CONFIG = {
 };
 
 /* ---------- Images ---------- */
+const ICON = 'images/icons/';
 const IMG = {
   logo: 'images/logo.jpg',
   inv: {
@@ -91,6 +92,23 @@ const STH = [
   ['This request was cancelled.', 'تم إلغاء هذا الطلب.'],
   ['This request is on hold — we will contact you.', 'الطلب معلّق مؤقتًا — سنتواصل معك.'],
 ];
+
+/** Short headline per status for the tracking card (same order as ST). */
+const STT = [
+  ['We received your request', 'استلمنا طلبك'],
+  ['Your request is under review', 'طلبك قيد المراجعة'],
+  ['Accepted — awaiting payment', 'تم القبول — بانتظار الدفع'],
+  ['Your invitation is being designed', 'دعوتك قيد التصميم'],
+  ['Your preview is ready', 'المعاينة جاهزة'],
+  ['We are making your changes', 'نعمل على تعديلاتك'],
+  ['Your design is approved', 'تم اعتماد تصميمك'],
+  ['Delivered — enjoy your celebration', 'تم التسليم — مبارك'],
+  ['Request declined', 'تم رفض الطلب'],
+  ['Request cancelled', 'تم إلغاء الطلب'],
+  ['Request on hold', 'الطلب معلّق'],
+];
+/** Main path shown as a timeline on the tracking page. */
+const PATH = ['Submitted', 'Under Review', 'Awaiting Payment', 'In Design', 'Preview Sent', 'Approved', 'Delivered'];
 
 const WORKS = [
   {
@@ -247,8 +265,12 @@ const Svc = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...r, website: '', turnstile_token: r.turnstile_token || '' }),
       });
-      if (!x.ok) throw new Error('http');
-      const j = await x.json();
+      const j = await x.json().catch(() => ({}));
+      if (!x.ok || !j.ref) {
+        const err = new Error(j.error || 'http');
+        err.fields = j.fields || [];
+        throw err;
+      }
       LIVE = j;
       return j.ref;
     }
@@ -278,10 +300,9 @@ const Svc = {
     const a = this.all();
     const r = a.find((x) => x.ref === ref);
     if (!r) throw new Error('Request not found');
-    const n = r.payments.length;
     const draft = { ...r, payments: [...r.payments] };
     fn(draft);
-    if (CONFIG.SB) await sbSave(draft, n);
+    if (CONFIG.SB) await sbSave(r, draft);
     else if (!this.save(a.map(x => x.ref === ref ? draft : x))) throw new Error('Local save failed');
     Object.assign(r, draft);
     return a;
@@ -305,8 +326,41 @@ const tok = () => {
   }
 };
 
-/** fetch() against Supabase with the API key and the admin token. */
-const sbf = async (p, o = {}) => {
+/** Store the session returned by Supabase Auth (access + refresh token). */
+function storeSession(j) {
+  sessionStorage.setItem('aur_tok', j.access_token);
+  if (j.refresh_token) sessionStorage.setItem('aur_rt', j.refresh_token);
+  sessionStorage.setItem('aur_exp', String(j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600)));
+}
+
+let refreshing = null;
+/** Exchange the refresh token for a new access token. Returns true on success. */
+function refreshSession() {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    try {
+      const rt = sessionStorage.getItem('aur_rt');
+      if (!rt) return false;
+      const r = await fetch(CONFIG.SB + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { apikey: CONFIG.SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!r.ok) return false;
+      storeSession(await r.json());
+      return true;
+    } catch (e) {
+      return false;
+    } finally {
+      setTimeout(() => (refreshing = null), 0);
+    }
+  })();
+  return refreshing;
+}
+
+/** fetch() against Supabase with the API key and the admin token (refreshed when close to expiry). */
+const sbf = async (p, o = {}, retried = false) => {
+  if (tok() && Number(sessionStorage.getItem('aur_exp') || 0) - Date.now() / 1000 < 120) await refreshSession();
   const r = await fetch(CONFIG.SB + p, {
     ...o,
     headers: {
@@ -317,6 +371,7 @@ const sbf = async (p, o = {}) => {
     },
   });
   if (r.status === 401) {
+    if (!retried && (await refreshSession())) return sbf(p, o, true);
     alogout();
     throw new Error('auth');
   }
@@ -335,7 +390,7 @@ const sbf = async (p, o = {}) => {
 
 async function loadRows() {
   try {
-    const d = await sbf('/rest/v1/requests?select=*,payments(*)&order=created_at.desc');
+    const d = await sbf('/rest/v1/requests?select=*,payments(*)&order=created_at.desc&payments.order=id.asc');
 
     // sign private photo URLs (valid 1 hour)
     const paths = d.flatMap((x) => x.photos || []);
@@ -368,38 +423,45 @@ async function loadRows() {
       name: x.customer_name || '',
       email: x.email || '',
       wa: x.whatsapp || '',
-      price: x.price || '',
+      price: x.price == null ? '' : String(x.price),
+      currency: x.currency || 'JOD',
       deadline: x.deadline || '',
       notes: x.notes || '',
-      payments: (x.payments || []).map((p) => ({ amt: p.amount, method: p.method, date: p.paid_on })),
+      payments: (x.payments || []).map((p) => ({ amt: p.amount, method: p.method, date: p.paid_on, kind: p.kind || 'payment' })),
     }));
     LOADERR = '';
   } catch (e) {
-    if (e.message !== 'auth') LOADERR = 'Could not load requests (' + e.message + '). Please refresh and try again.';
+    if (e.message !== 'auth') LOADERR = 'Could not load requests (' + String(e.message).slice(0, 200) + '). Please refresh and try again.';
   }
   LOADED = true;
   go();
 }
 
-/** Save a request; n = number of payments that already existed (only new ones are inserted). */
-async function sbSave(r, n) {
-  try {
-    await sbf('/rest/v1/requests?ref=eq.' + encodeURIComponent(r.ref), {
-      method: 'PATCH',
-      body: JSON.stringify({ status: r.status, price: r.price, deadline: r.deadline || null, notes: r.notes }),
-      headers: { Prefer: 'return=minimal' },
-    });
-    for (const p of r.payments.slice(n)) {
-      await sbf('/rest/v1/payments', {
-        method: 'POST',
-        body: JSON.stringify({ ref: r.ref, amount: Number(p.amt), method: p.method, paid_on: p.date }),
-        headers: { Prefer: 'return=minimal' },
-      });
-    }
-  } catch (e) {
-    throw e;
+/**
+ * Save only the fields that changed (status, price, deadline, notes).
+ * Payments are never written here — they go through the record_payment RPC.
+ */
+async function sbSave(old, draft) {
+  const patch = {};
+  if (draft.status !== old.status) patch.status = draft.status;
+  if (draft.price !== old.price) {
+    const p = String(draft.price).trim();
+    if (p && !/^\d+(\.\d{1,2})?$/.test(p)) throw new Error('Price must be a number, e.g. 45 or 45.50');
+    patch.price = p ? Number(p) : null;
   }
+  if (draft.deadline !== old.deadline) patch.deadline = draft.deadline || null;
+  if (draft.notes !== old.notes) patch.notes = draft.notes;
+  if (!Object.keys(patch).length) return;
+  await sbf('/rest/v1/requests?ref=eq.' + encodeURIComponent(old.ref), {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+    headers: { Prefer: 'return=minimal' },
+  });
 }
+
+/** Sum of payments minus refunds. */
+const paidTotal = (r) =>
+  r.payments.reduce((s, p) => s + (p.kind === 'refund' ? -1 : 1) * Number(p.amt || 0), 0);
 
 /* ---------- Shared UI pieces ---------- */
 function tg() {
@@ -410,14 +472,25 @@ function tg() {
   go();
 }
 
-const CTA = () => `<a class="btn" href="#order">${L('Begin your invitation', 'ابدأ دعوتك')}</a>`;
+const ico = (name, cls = '') => `<img src="${ICON}${name}.svg" alt="" aria-hidden="true" width="20" height="20"${cls ? ` class="${cls}"` : ''}>`;
+const CTA = (label) => `<a class="btn" href="#order">${label || L('Begin your invitation', 'ابدأ دعوتك')}</a>`;
+const stSlug = (s) => 'st-' + String(s || '').toLowerCase().replace(/[^a-z]+/g, '-');
+/** Status pill; customer-facing pages pass a translated label. */
+const badge = (status, label) => `<span class="badge ${stSlug(status)}">${esc(label || status)}</span>`;
+const secHead = (eyebrow, title, body, start, tag = 'h2') => `
+  <div class="sec-head${start ? ' start' : ''}">
+    <div class="eyebrow">${eyebrow}</div>
+    <${tag}>${title}</${tag}>
+    ${body ? `<p class="lead">${body}</p>` : ''}
+  </div>`;
 
 const card = (w) => `
-  <a class="card" href="#work-${w.id}" style="text-decoration:none">
-    <img src="${IMG.inv[w.id]}" alt="${esc(L(w.t[0], w.t[1]))}" loading="lazy">
-    <div class="t">
+  <a class="pcard" href="#work-${w.id}">
+    <div class="art"><img src="${IMG.inv[w.id]}" alt="${esc(L(w.t[0], w.t[1]))}" loading="lazy"></div>
+    <div class="meta">
+      <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
       <h3>${L(w.t[0], w.t[1])}</h3>
-      <small>${L(OCC[w.occ][0], OCC[w.occ][1])}</small>
+      <span class="more">${L('View the story', 'اقرأ القصة')} ${ico('arrow-right', 'flip')}</span>
     </div>
   </a>`;
 
@@ -426,55 +499,86 @@ function steps() {
   <div class="steps">
     ${STEPS.map(
       (s, i) => `
-      <div>
+      <div class="step">
         <div class="n">0${i + 1}</div>
+        <div class="rule"></div>
         <h3>${L(s[0], s[1])}</h3>
-        <p>${L(s[2], s[3])}</p>
+        <p class="body-sm">${L(s[2], s[3])}</p>
       </div>`
     ).join('')}
   </div>`;
 }
+
+const pricingNote = () =>
+  `<p class="note">${ico('info')} ${L(
+    'Pricing is confirmed after review — no payment is taken when you submit a request.',
+    'يتم تأكيد السعر بعد المراجعة — لا يتم أخذ أي دفعة عند إرسال الطلب.'
+  )}</p>`;
 
 /* ---------- Pages ---------- */
 const P = {
   home: () => `
     <div class="w">
       <section class="hero">
-        <div>
+        <div class="copy">
           <div class="eyebrow">${L('Bespoke digital invitations', 'دعوات رقمية مصمَّمة خصيصًا')}</div>
-          <h1>${L('Your Dress.<br>Your Story.<br>Your Invitation.', 'فستانك.<br>حكايتك.<br>دعوتك.')}</h1>
-          <p>${L(
-            'We translate the embroidery, fabric, colour and couture detail of your dress into an invitation made for you alone.',
-            'نحوّل تطريز فستانك وقماشه وألوانه وتفاصيله الراقية إلى دعوة مصمَّمة لك وحدك.'
+          <h1 class="display">${L('Your Dress.<br>Your Story.<br><em>Your Invitation.</em>', 'فستانك.<br>حكايتك.<br><em>دعوتك.</em>')}</h1>
+          <p class="lead">${L(
+            'We translate the fabric, embroidery and silhouette of your dress into an invitation that feels unmistakably yours — in Arabic, English, or both.',
+            'نحوّل قماش فستانك وتطريزه وقصّته إلى دعوة تشبهك تمامًا — بالعربية أو الإنجليزية أو بكلتيهما.'
           )}</p>
-          ${CTA()} <a class="btn o" href="#portfolio">${L('View portfolio', 'المعرض')}</a>
+          <div class="btn-row">${CTA()} <a class="btn secondary" href="#portfolio">${L('View portfolio', 'شاهد المعرض')}</a></div>
+          <div class="offer">${PK.map((p) => esc(p[0])).join('<i></i>')}</div>
         </div>
-        <div class="logobox" role="img" aria-label="AURELLE logo" style="background-image:url(${IMG.logo})"></div>
+        <div class="hero-art" aria-hidden="true">
+          <img class="ornament" src="${ICON}ornament.svg" alt="">
+          <img class="dress" src="${IMG.dress.pink}" alt="">
+          <img class="inv" src="${IMG.inv.pink}" alt="">
+        </div>
       </section>
     </div>
 
-    <section class="sec band">
-      <div class="w">
-        <h2>${L('Portfolio highlights', 'من أعمالنا')}</h2>
-        <div class="grid">${WORKS.map(card).join('')}</div>
+    <section class="band white">
+      <div class="w stack">
+        ${secHead(L('Portfolio', 'المعرض'), L('Recent commissions', 'من أحدث أعمالنا'),
+          L('Each piece begins with fabric, texture and silhouette — then becomes paper, motion and type.',
+            'كل قطعة تبدأ من القماش والملمس والقصّة — ثم تتحول إلى ورق وحركة وخط.'))}
+        <div class="cards">${WORKS.map(card).join('')}</div>
+        <a class="btn secondary" href="#portfolio">${L('View full portfolio', 'شاهد المعرض كاملًا')}</a>
       </div>
     </section>
 
-    <section class="sec">
-      <div class="w" style="max-width:720px;text-align:center">
-        <div class="eyebrow">${L('The concept', 'الفكرة')}</div>
-        <h2>${L('From couture to correspondence', 'من الأزياء الراقية إلى الدعوة')}</h2>
-        <p>${L(
-          'Every AURELLE invitation begins with a photograph of the dress. We study its textures and palette, then compose the invitation as a companion piece to it — never a template.',
-          'تبدأ كل دعوة من صورة الفستان. ندرس ملمسه وألوانه ثم نصمّم الدعوة كقطعة تكمّله — لا قوالب جاهزة.'
-        )}</p>
+    <section class="band">
+      <div class="w concept">
+        <img class="photo" src="${IMG.dress.ivory}" alt="${L('Embroidery detail', 'تفاصيل التطريز')}" loading="lazy">
+        <div class="copy">
+          ${secHead(L('Our approach', 'أسلوبنا'), L('From couture to correspondence', 'من الأزياء الراقية إلى الدعوة'),
+            L('Your dress is the brief. We study its fabric, embroidery and silhouette, then carry those details into every line of your invitation.',
+              'فستانك هو نقطة البداية. ندرس قماشه وتطريزه وقصّته، ثم ننقل هذه التفاصيل إلى كل سطر في دعوتك.'), true)}
+          ${[
+            ['I', ['Fabric becomes texture', 'القماش يصبح ملمسًا'], ['Satin, tulle and lace inform the paper tone, sheen and grain.', 'الساتان والتول والدانتيل تحدد لون الورق ولمعته وملمسه.']],
+            ['II', ['Embroidery becomes ornament', 'التطريز يصبح زخرفة'], ['Beading and motifs are redrawn as borders, monograms and flourishes.', 'نعيد رسم الخرز والنقوش كإطارات ومونوغرامات وزخارف.']],
+            ['III', ['Silhouette becomes layout', 'القصّة تصبح تصميمًا'], ['The cut of the gown shapes proportion, rhythm and white space.', 'قصّة الفستان تحدد النِّسب والإيقاع والمساحات البيضاء.']],
+          ].map((x) => `
+            <div class="pillar"><span class="num">${x[0]}</span><div><h3>${L(x[1][0], x[1][1])}</h3><p class="body-sm">${L(x[2][0], x[2][1])}</p></div></div>`).join('')}
+        </div>
       </div>
     </section>
 
-    <section class="sec band">
-      <div class="w">
+    <section class="band deep">
+      <div class="w stack">
+        ${secHead(L('How it works', 'كيف نعمل'), L('Four quiet steps', 'أربع خطوات هادئة'),
+          L('A considered, personal process — from your first photo to the final file.', 'رحلة شخصية مدروسة — من أول صورة حتى الملف النهائي.'))}
         ${steps()}
-        <p style="margin-top:34px">${CTA()}</p>
+        ${pricingNote()}
+      </div>
+    </section>
+
+    <section class="band white">
+      <div class="w cta-band">
+        <p class="big serif">${L('Let your dress set the tone.', 'دعي فستانك يرسم الطابع.')}</p>
+        <p class="lead">${L('Begin with a few photos — we’ll take it from there.', 'ابدئي ببضع صور — ونكمل نحن من هناك.')}</p>
+        <a class="btn" href="#order">${ico('sparkles')} ${L('Begin your invitation', 'ابدأ دعوتك')}</a>
       </div>
     </section>`,
 
@@ -482,118 +586,107 @@ const P = {
     const filters = [['All', 'الكل'], ...OCC.slice(0, 3)];
     const list = WORKS.filter((w) => filt < 0 || w.occ === filt);
     return `
-    <div class="w sec">
-      <h2>${L('Portfolio', 'المعرض')}</h2>
-      <div class="chips" role="group">
-        ${filters
-          .map(
-            (o, i) =>
-              `<button class="chip ${filt === i - 1 ? 'on' : ''}" aria-pressed="${filt === i - 1}" onclick="filt=${i - 1};go()">${L(o[0], o[1])}</button>`
-          )
-          .join('')}
+    <section class="band">
+      <div class="w stack">
+        ${secHead(L('Portfolio', 'المعرض'), L('Invitations inspired by the dress', 'دعوات مستوحاة من الفستان'),
+          L('Each piece begins with fabric, texture and silhouette — translated into paper, motion and type.',
+            'كل قطعة تبدأ من القماش والملمس والقصّة — وتُترجم إلى ورق وحركة وخط.'), false, 'h1')}
+        <div class="chips" role="group" aria-label="${L('Filter by occasion', 'تصفية حسب المناسبة')}">
+          ${filters.map((o, i) => `<button class="chip ${filt === i - 1 ? 'on' : ''}" aria-pressed="${filt === i - 1}" onclick="filt=${i - 1};go()">${L(o[0], o[1])}</button>`).join('')}
+        </div>
+        ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<p class="lead">${L('No invitations in this category yet.', 'لا توجد دعوات في هذه الفئة بعد.')}</p>`}
       </div>
-      ${
-        list.length
-          ? `<div class="grid">${list.map(card).join('')}</div>`
-          : `<p>${L('No invitations in this category yet.', 'لا توجد دعوات في هذه الفئة بعد.')}</p>`
-      }
-    </div>`;
+    </section>`;
   },
 
   work: (id) => {
     const w = WORKS.find((x) => x.id === id);
     if (!w) return P.nf();
     return `
-    <div class="w sec">
-      <a href="#portfolio">← ${L('Portfolio', 'المعرض')}</a>
-      <div class="hero">
+    <div class="w">
+      <p style="padding-top:var(--s8)"><a class="btn ghost" href="#portfolio">${ico('arrow-left', 'flip')} ${L('Portfolio', 'المعرض')}</a></p>
+      <section class="work">
         <div class="pair">
           <img src="${IMG.dress[id]}" alt="${L('Inspiration dress', 'فستان الإلهام')}">
           <img src="${IMG.inv[id]}" alt="${L('Invitation', 'الدعوة')}">
         </div>
-        <div>
+        <div class="copy">
           <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
-          <h1 style="font-size:48px">${L(w.t[0], w.t[1])}</h1>
-          <p>${L(w.s[0], w.s[1])}</p>
-          <small>${L('Names and details on sample designs are placeholders.', 'الأسماء والتفاصيل في النماذج للعرض فقط.')}</small>
-          <p>${CTA()}</p>
+          <h1 class="h-lg">${L(w.t[0], w.t[1])}</h1>
+          <p class="lead">${L(w.s[0], w.s[1])}</p>
+          <p class="caption">${L('Names and details on sample designs are placeholders.', 'الأسماء والتفاصيل في النماذج للعرض فقط.')}</p>
+          <div>${CTA()}</div>
         </div>
-      </div>
+      </section>
     </div>`;
   },
 
   how: () => `
-    <div class="w sec">
-      <h2>${L('How it works', 'كيف نعمل')}</h2>
-      ${steps()}
-      <p style="margin-top:30px;opacity:.75">${L(
-        'Pricing, revision allowance and delivery timelines are confirmed per request after review.',
-        'يتم تأكيد السعر وعدد التعديلات ومدة التسليم لكل طلب بعد المراجعة.'
-      )}</p>
-      ${CTA()}
-    </div>`,
+    <section class="band">
+      <div class="w stack">
+        ${secHead(L('How it works', 'كيف نعمل'), L('Four quiet steps', 'أربع خطوات هادئة'),
+          L('Pricing, revision allowance and delivery timelines are confirmed per request after review.',
+            'يتم تأكيد السعر وعدد التعديلات ومدة التسليم لكل طلب بعد المراجعة.'), false, 'h1')}
+        ${steps()}
+        <div class="grid-3" style="width:100%">
+          ${PK.map((p) => `<div class="card pad"><div class="eyebrow">${L('Package', 'الباقة')}</div><h3 class="h-md" style="margin:8px 0">${esc(p[0])}</h3><p class="body-sm">${L(p[1], p[2])}</p></div>`).join('')}
+        </div>
+        ${pricingNote()}
+        ${CTA()}
+      </div>
+    </section>`,
 
   about: () => `
-    <div class="w sec" style="max-width:720px">
-      <h2>${L('About AURELLE', 'عن أورِيل')}</h2>
-      <p>${L(
-        'AURELLE is a small atelier for custom digital invitations. We believe the invitation should belong to the same world as the dress — its thread, its sheen, its colour.',
-        'أورِيل استوديو صغير للدعوات الرقمية المخصصة. نؤمن بأن الدعوة يجب أن تنتمي لعالم الفستان نفسه: خيوطه ولمعته وألوانه.'
-      )}</p>
-      <p class="serif" style="font-size:26px;color:var(--gold)">${L('The Art of Elegant Invitations', 'فن الدعوات الأنيقة')}</p>
-    </div>`,
+    <section class="band">
+      <div class="prose w">
+        ${secHead(L('About', 'عنّا'), L('About AURELLE', 'عن أورِيل'), '', true, 'h1')}
+        <p>${L(
+          'AURELLE is a small atelier for custom digital invitations. We believe the invitation should belong to the same world as the dress — its thread, its sheen, its colour.',
+          'أورِيل استوديو صغير للدعوات الرقمية المخصصة. نؤمن بأن الدعوة يجب أن تنتمي لعالم الفستان نفسه: خيوطه ولمعته وألوانه.'
+        )}</p>
+        <p class="serif" style="font:italic 300 32px/36px var(--serif);color:var(--text-accent)">${L('The Art of Elegant Invitations', 'فن الدعوات الأنيقة')}</p>
+      </div>
+    </section>`,
 
   info: () => `
-    <div class="w sec" style="max-width:760px">
-      <h2>${L('FAQ', 'الأسئلة الشائعة')}</h2>
-      ${FAQ.map(
-        (f) => `
-        <details>
-          <summary>${L(f[0][0], f[0][1])}</summary>
-          <p>${L(f[1][0], f[1][1])}</p>
-        </details>`
-      ).join('')}
-
-      <h2 style="margin-top:48px">${L('Policies', 'السياسات')}</h2>
-      <p>${L(
-        'Privacy policy, terms, and refund policy: final text pending approval by the business.',
-        'سياسة الخصوصية والشروط والاسترداد: النص النهائي بانتظار اعتماد الإدارة.'
-      )}</p>
-
-      <h2 style="margin-top:36px">${L('Contact', 'تواصل')}</h2>
-      <p>${L('Contact details to be added before launch.', 'سيتم إضافة بيانات التواصل قبل الإطلاق.')}</p>
-    </div>`,
+    <section class="band">
+      <div class="prose w">
+        ${secHead(L('FAQ & Contact', 'الأسئلة والتواصل'), L('Questions, answered', 'إجابات أسئلتك'), '', true, 'h1')}
+        <div>${FAQ.map((f) => `<details><summary>${L(f[0][0], f[0][1])}</summary><p>${L(f[1][0], f[1][1])}</p></details>`).join('')}</div>
+        <h2 class="h-md" style="margin-top:var(--s8)">${L('Policies', 'السياسات')}</h2>
+        <p>${L('Privacy policy, terms, and refund policy: final text pending approval by the business.', 'سياسة الخصوصية والشروط والاسترداد: النص النهائي بانتظار اعتماد الإدارة.')}</p>
+        <h2 class="h-md" style="margin-top:var(--s4)">${L('Contact', 'تواصل')}</h2>
+        <p>${L('Contact details to be added before launch.', 'سيتم إضافة بيانات التواصل قبل الإطلاق.')}</p>
+      </div>
+    </section>`,
 
   nf: () => `
-    <div class="w sec">
-      <h2>404</h2>
-      <a href="#home">${L('Home', 'الرئيسية')}</a>
-    </div>`,
+    <section class="band"><div class="w stack">
+      ${secHead('404', L('Page not found', 'الصفحة غير موجودة'), '', false, 'h1')}
+      <a class="btn secondary" href="#home">${L('Home', 'الرئيسية')}</a>
+    </div></section>`,
 
   success: (ref) => {
     const note = LIVE
       ? LIVE.notified
         ? L('Your request has been sent to AURELLE.', 'تم إرسال طلبك إلى أورِيل.')
         : L('Your request was saved; our notification may be delayed.', 'تم حفظ طلبك وقد يتأخر إشعارنا به.')
-      : L(
-          'Demo: saved in this browser only — no email or WhatsApp notification was sent.',
-          'عرض تجريبي: محفوظ في هذا المتصفح فقط — لم يُرسل أي بريد أو رسالة واتساب.'
-        );
+      : L('Demo: saved in this browser only — no email or WhatsApp notification was sent.', 'عرض تجريبي: محفوظ في هذا المتصفح فقط — لم يُرسل أي بريد أو رسالة واتساب.');
     return `
-    <div class="w sec" style="max-width:560px;text-align:center">
-      <div class="eyebrow">${L('Request received', 'تم استلام الطلب')}</div>
-      <h2>${L('Thank you', 'شكرًا لك')}</h2>
-      <div class="big" id="rf">${esc(ref)}</div>
-      <p>${L(
-        'Keep this reference. We will review your request and contact you by email or WhatsApp with scope, price and deadline. No payment has been taken.',
-        'احتفظ بهذا الرقم. سنراجع طلبك ونتواصل معك عبر البريد أو واتساب لتأكيد النطاق والسعر والموعد. لم يتم أخذ أي دفعة.'
-      )}</p>
-      <small>${note}</small>
-      <p>
-        <a class="btn" href="#track-${esc(ref)}">${L('Track this order', 'تتبّع هذا الطلب')}</a>
-        <a class="btn o" href="#home">${L('Home', 'الرئيسية')}</a>
-      </p>
-    </div>`;
+    <section class="band">
+      <div class="w success">
+        <div class="tick">${ico('check-circle')}</div>
+        ${secHead(L('Request received', 'تم استلام الطلب'), L('Thank you', 'شكرًا لك'),
+          L('Keep this reference. We will review your request and contact you by email or WhatsApp with scope, price and deadline.',
+            'احتفظ بهذا الرقم. سنراجع طلبك ونتواصل معك عبر البريد أو واتساب لتأكيد النطاق والسعر والموعد.'), false, 'h1')}
+        <div class="big-ref" id="rf" dir="ltr">${esc(ref)}</div>
+        <div class="alert info">${ico('info')}<span>${L('No payment has been taken.', 'لم يتم أخذ أي دفعة.')} ${note}</span></div>
+        <div class="btn-row" style="justify-content:center">
+          <a class="btn" href="#track-${esc(ref)}">${L('Track this order', 'تتبّع هذا الطلب')}</a>
+          <a class="btn secondary" href="#home">${L('Home', 'الرئيسية')}</a>
+        </div>
+      </div>
+    </section>`;
   },
 };
 
@@ -602,13 +695,14 @@ function trackPage() {
   const t = TR || { ref: '' };
   let res = '';
   if (t.busy) {
-    res = `<p>${L('Searching…', 'جارٍ البحث…')}</p>`;
+    res = `<p class="lead" role="status">${L('Searching…', 'جارٍ البحث…')}</p>`;
   } else if (t.err) {
-    res = `<div class="err" role="alert">${t.err}</div>`;
+    res = `<div class="alert error mid" role="alert">${ico('alert-circle')}<span>${esc(t.err)}</span></div>`;
   } else if (t.row) {
     const r = t.row;
     const si = ST.indexOf(r.status);
     const oi = OCC.findIndex((o) => o[0] === r.occasion);
+    const label = si < 0 ? r.status : L(ST[si], STA[si]);
     const rows = [
       [L('Occasion', 'المناسبة'), oi < 0 ? r.occasion : L(OCC[oi][0], OCC[oi][1])],
       [L('Package', 'الباقة'), r.package],
@@ -617,22 +711,48 @@ function trackPage() {
       [L('Delivery deadline', 'موعد التسليم'), r.deadline],
       [L('Agreed price', 'السعر المتفق عليه'), r.price],
     ].filter((x) => x[1]);
+    // Timeline: the main path; "Revision Requested" sits on the Preview step.
+    const pos = r.status === 'Revision Requested' ? PATH.indexOf('Preview Sent') : PATH.indexOf(r.status);
+    const timeline = pos < 0 ? '' : `
+      <div class="timeline">
+        <div class="label-caps">${L('Progress', 'مراحل الطلب')}</div>
+        <ol>${PATH.map((p, i) => {
+          const state = i < pos ? 'done' : i === pos ? 'current' : 'upcoming';
+          const k = ST.indexOf(p);
+          const title = i === pos && r.status === 'Revision Requested' ? L(ST[5], STA[5]) : L(ST[k], STA[k]);
+          return `${i ? `<li aria-hidden="true"><div class="tl-conn ${i <= pos ? 'done' : ''}"></div></li>` : ''}
+            <li class="si ${state}"${i === pos ? ' aria-current="step"' : ''}>
+              <span class="c">${state === 'done' ? ico('check') : i + 1}</span>
+              <span class="t">${i === pos ? `<small>${L('Now', 'الآن')}</small>` : ''}<b>${title}</b></span>
+            </li>`;
+        }).join('')}</ol>
+      </div>`;
     res = `
-      <div class="pad card" style="margin-top:22px">
-        <div class="eyebrow">${esc(r.ref)}</div>
-        <h3>${L('Status', 'الحالة')}: <span class="st">${si < 0 ? esc(r.status) : L(ST[si], STA[si])}</span></h3>
-        ${si < 0 ? '' : `<p>${L(STH[si][0], STH[si][1])}</p>`}
-        <dl>${rows.map((x) => `<dt>${x[0]}</dt><dd>${esc(x[1])}</dd>`).join('')}</dl>
+      <div class="card raised result mid ${stSlug(r.status)}">
+        <div class="top">
+          <div><div class="label-caps">${L('Order reference', 'رقم الطلب')}</div><div class="ref" dir="ltr">${esc(r.ref)}</div></div>
+          ${badge(r.status, label)}
+        </div>
+        ${si < 0 ? '' : `<div class="explain"><h3>${L(STT[si][0], STT[si][1])}</h3><p class="body-sm">${L(STH[si][0], STH[si][1])}</p></div>`}
+        <div class="cols">
+          ${timeline}
+          <dl class="grid-2" style="flex:1;margin:0">${rows.map((x) => `<div class="dr"><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl>
+        </div>
       </div>`;
   }
   return `
-    <div class="w sec" style="max-width:560px">
-      <h2>${L('Track your order', 'تتبّع طلبك')}</h2>
-      <p>${L('Enter the reference number you received when you submitted your request.', 'أدخل رقم المرجع الذي حصلت عليه عند إرسال طلبك.')}</p>
-      <label for="tref">${L('Reference number', 'رقم المرجع')}</label>
-      <input id="tref" dir="ltr" placeholder="AUR-2611-XXXXXX" value="${esc(t.ref)}" onkeydown="if(event.key==='Enter')track(this.value)">
-      <p><button ${t.busy ? 'disabled' : ''} onclick="track($('#tref').value)">${L('Search', 'بحث')}</button></p>
+    <div class="page-body">
+      ${secHead(L('Track order', 'تتبّع الطلب'), L('Where is my invitation?', 'أين وصلت دعوتي؟'),
+        L('Enter the reference number from your confirmation to see the latest status.', 'أدخل رقم المرجع من رسالة التأكيد لمعرفة آخر حالة لطلبك.'), false, 'h1')}
+      <div class="card search-card mid">
+        <div class="field">
+          <label for="tref">${L('Reference number', 'رقم المرجع')}</label>
+          <div class="control">${ico('search', 'ico')}<input id="tref" dir="ltr" autocomplete="off" placeholder="AUR-2612-XXXXXXXX" value="${esc(t.ref)}" onkeydown="if(event.key==='Enter')track(this.value)"></div>
+        </div>
+        <button class="btn" ${t.busy ? 'disabled' : ''} onclick="track($('#tref').value)">${L('Search', 'بحث')}</button>
+      </div>
       ${res}
+      <p class="body-sm">${L('Questions about your order?', 'لديك سؤال عن طلبك؟')} <a href="#info">${L('Message the atelier', 'راسل الأتيليه')}</a></p>
     </div>`;
 }
 
@@ -691,81 +811,101 @@ const newW = () => ({
   turnstile_token: '',
 });
 
-const errMsg = (k) => (E[k] ? `<div class="err" role="alert">${esc(E[k])}</div>` : '');
+const errMsg = (k) => (E[k] ? `<p class="err" id="${k}-err" role="alert">${esc(E[k])}</p>` : '');
 
-/** Text input bound to W[k]. */
-const fv = (k, lb, type = 'text') => `
-  <div>
+/** Text input bound to W[k], with optional leading icon and helper text. */
+const fv = (k, lb, type = 'text', min = '', icon = '', help = '', extra = '') => `
+  <div class="field${E[k] ? ' invalid' : ''}">
     <label for="${k}">${lb}</label>
-    <input id="${k}" type="${type}" value="${esc(W[k])}" oninput="W.${k}=this.value" ${type === 'email' ? 'autocomplete="email"' : ''}>
-    ${errMsg(k)}
+    <div class="control">${icon ? ico(icon, 'ico') : ''}<input id="${k}" type="${type}" value="${esc(W[k])}" oninput="W.${k}=this.value" ${min ? `min="${min}"` : ''} ${E[k] ? `aria-invalid="true" aria-describedby="${k}-err"` : ''} ${type === 'email' ? 'autocomplete="email"' : ''} ${extra}></div>
+    ${errMsg(k) || (help ? `<p class="help">${help}</p>` : '')}
+  </div>`;
+
+/** Selectable option row (radio). */
+const optRow = (name, on, onchange, title, desc) => `
+  <label class="opt${on ? ' on' : ''}">
+    <input type="radio" name="${name}" ${on ? 'checked' : ''} onchange="${onchange};go()">
+    <span class="dot" aria-hidden="true"></span>
+    <span><b>${title}</b>${desc ? `<small>${desc}</small>` : ''}</span>
+  </label>`;
+
+const WSTEPS = [
+  ['Occasion & package', 'المناسبة والباقة'],
+  ['Dress photos', 'صور الفستان'],
+  ['Details', 'التفاصيل'],
+  ['Review & submit', 'المراجعة والإرسال'],
+];
+
+const stepHead = (title, body) => `
+  <div class="step-head">
+    <div class="eyebrow">${L(`Step ${step} of 4`, `الخطوة ${step} من 4`)}</div>
+    <h2 class="h-md">${title}</h2>
+    <p class="body-sm">${body}</p>
   </div>`;
 
 function wizardStep1() {
   return `
-    <h2>${L('The occasion', 'المناسبة')}</h2>
-    ${OCC.map(
-      (o, i) =>
-        `<label class="opt"><input type="radio" name="occ" ${W.occ === i ? 'checked' : ''} onchange="W.occ=${i}"> ${L(o[0], o[1])}</label>`
-    ).join('')}
-    ${errMsg('occ')}
-
-    <h3 style="margin-top:28px">${L('Preferred package', 'الباقة المفضلة')}</h3>
-    <small>${L('Pricing is confirmed by AURELLE after review.', 'يؤكد السعر بعد المراجعة.')}</small>
-    ${PK.map(
-      (p) =>
-        `<label class="opt"><input type="radio" name="pkg" ${W.pkg === p[0] ? 'checked' : ''} onchange="W.pkg='${p[0]}'"> <span><b>${p[0]}</b> — ${L(p[1], p[2])}</span></label>`
-    ).join('')}
-    ${errMsg('pkg')}`;
+    ${stepHead(L('The occasion', 'المناسبة'), L('What are we celebrating, and which package suits you?', 'ما المناسبة، وأي باقة تناسبك؟'))}
+    <div class="group" role="radiogroup" aria-label="${L('Occasion', 'المناسبة')}">
+      <div class="group-label">${L('Occasion', 'المناسبة')}</div>
+      <div class="opts">${OCC.map((o, i) => optRow('occ', W.occ === i, `W.occ=${i}`, L(o[0], o[1]))).join('')}</div>
+      ${errMsg('occ')}
+    </div>
+    <div class="group" role="radiogroup" aria-label="${L('Preferred package', 'الباقة المفضلة')}">
+      <div class="group-head"><div class="group-label">${L('Preferred package', 'الباقة المفضلة')}</div><span class="caption">${L('Pricing is confirmed by AURELLE after review.', 'يؤكد السعر بعد المراجعة.')}</span></div>
+      <div class="opts">${PK.map((p) => optRow('pkg', W.pkg === p[0], `W.pkg='${p[0]}'`, esc(p[0]), L(p[1], p[2]))).join('')}</div>
+      ${errMsg('pkg')}
+    </div>`;
 }
 
 function wizardStep2() {
   return `
-    <h2>${L('Dress inspiration', 'إلهام الفستان')}</h2>
-    <p>${L(
-      'Upload 1–5 photos of the dress, fabric or embroidery (JPG, PNG, WebP).',
-      'ارفع من 1 إلى 5 صور للفستان أو القماش أو التطريز.'
-    )}</p>
-    <label class="btn o" style="cursor:pointer">${L('Choose photos', 'اختر صورًا')}<input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onchange="addFiles(this.files)"></label>
+    ${stepHead(L('Dress inspiration', 'إلهام الفستان'), L('Upload 1–5 photos of the dress, fabric or embroidery. Close-ups of the details help most.', 'ارفع من 1 إلى 5 صور للفستان أو القماش أو التطريز. الصور القريبة للتفاصيل هي الأفضل.'))}
+    <label class="dropzone">
+      ${ico('camera')}
+      <b>${L('Choose photos', 'اختر صورًا')}</b>
+      <span class="caption">${L('JPG, PNG or WebP · up to 8 MB each · max 5', 'JPG أو PNG أو WebP · حتى 8 ميغابايت · 5 صور كحد أقصى')}</span>
+      <input class="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple onchange="addFiles(this.files)">
+    </label>
     ${errMsg('photos')}
-    <div class="thumbs">
-      ${W.photos
-        .map(
-          (p, i) =>
-            `<div><img src="${p}" alt="${L('Photo', 'صورة')} ${i + 1}"><button class="s" aria-label="${L('Remove', 'حذف')}" onclick="W.photos.splice(${i},1);go()">×</button></div>`
-        )
-        .join('')}
-    </div>
-    <label for="prefs">${L(
-      'Design preferences (colours, mood, elements to keep)',
-      'تفضيلات التصميم (الألوان، الأجواء، عناصر للحفاظ عليها)'
-    )}</label>
-    <textarea id="prefs" rows="5" oninput="W.prefs=this.value">${esc(W.prefs)}</textarea>`;
+    ${W.photos.length ? `<div class="thumbs">${W.photos.map((p, i) => `<div class="thumb"><img src="${p}" alt="${L('Photo', 'صورة')} ${i + 1}"><button aria-label="${L('Remove photo', 'حذف الصورة')} ${i + 1}" onclick="W.photos.splice(${i},1);go()">${ico('x')}</button></div>`).join('')}</div>` : ''}
+    <div class="field">
+      <label for="prefs">${L('Design preferences (colours, mood, elements to keep)', 'تفضيلات التصميم (الألوان، الأجواء، عناصر للحفاظ عليها)')}</label>
+      <textarea id="prefs" rows="5" maxlength="2000" oninput="W.prefs=this.value">${esc(W.prefs)}</textarea>
+      <p class="help">${L('Optional', 'اختياري')}</p>
+    </div>`;
 }
 
 function wizardStep3() {
+  const n = ['names', 'venue', 'date', 'time', 'delivery', 'name', 'email', 'wa'].filter((k) => E[k]).length;
   return `
-    <h2>${L('Invitation details', 'تفاصيل الدعوة')}</h2>
-    <div class="two">
+    ${stepHead(L('The details', 'التفاصيل'), L('Tell us about your celebration and how we can reach you.', 'أخبرنا عن مناسبتك وكيف نتواصل معك.'))}
+    ${n ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${L(`Please check ${n} field${n > 1 ? 's' : ''} before continuing.`, `يرجى مراجعة ${n} من الحقول قبل المتابعة.`)}</span></div>` : ''}
+    <div class="group">
+      <h3 class="h-sm">${L('The celebration', 'المناسبة')}</h3>
       ${fv('names', L('Names on the invitation', 'الأسماء على الدعوة'))}
-      ${fv('venue', L('Venue', 'المكان'))}
-      ${fv('date', L('Event date', 'تاريخ المناسبة'), 'date')}
-      ${fv('time', L('Time', 'الوقت'), 'time')}
+      ${fv('venue', L('Venue', 'المكان'), 'text', '', 'map-pin')}
+      <div class="row2">
+        ${fv('date', L('Event date', 'تاريخ المناسبة'), 'date', todayISO())}
+        ${fv('time', L('Time', 'الوقت'), 'time')}
+      </div>
+      <div class="field" role="radiogroup" aria-label="${L('Invitation language', 'لغة الدعوة')}">
+        <div class="group-label">${L('Invitation language', 'لغة الدعوة')}</div>
+        <div class="row3">${[['Arabic', 'العربية'], ['English', 'الإنجليزية'], ['Bilingual', 'ثنائية اللغة']].map((x) => optRow('lang', W.lang === x[0], `W.lang='${x[0]}'`, L(x[0], x[1]))).join('')}</div>
+      </div>
+      <div class="field">
+        <label for="wording">${L('Custom wording (optional)', 'صياغة خاصة (اختياري)')}</label>
+        <textarea id="wording" rows="3" maxlength="3000" oninput="W.wording=this.value">${esc(W.wording)}</textarea>
+      </div>
+      ${fv('delivery', L('Requested delivery date', 'تاريخ التسليم المطلوب'), 'date', todayISO(), '', L('We’ll confirm a deadline after review.', 'سنؤكد الموعد بعد المراجعة.'))}
     </div>
-
-    <label for="lang">${L('Invitation language', 'لغة الدعوة')}</label>
-    <select id="lang" onchange="W.lang=this.value">
-      ${['Arabic', 'English', 'Bilingual'].map((x) => `<option ${W.lang === x ? 'selected' : ''}>${x}</option>`).join('')}
-    </select>
-
-    <label for="wording">${L('Custom wording (optional)', 'صياغة خاصة (اختياري)')}</label>
-    <textarea id="wording" rows="3" oninput="W.wording=this.value">${esc(W.wording)}</textarea>
-
-    <div class="two">
-      ${fv('delivery', L('Requested delivery date', 'تاريخ التسليم المطلوب'), 'date')}
-      ${fv('name', L('Your name', 'اسمك'))}
-      ${fv('email', L('Email', 'البريد الإلكتروني'), 'email')}
-      ${fv('wa', L('WhatsApp', 'واتساب'), 'tel')}
+    <div class="group">
+      <div class="group-head"><h3 class="h-sm">${L('Your contact details', 'بيانات التواصل')}</h3><span class="caption">${L('We only use these to contact you about this order', 'نستخدمها فقط للتواصل معك بخصوص هذا الطلب')}</span></div>
+      ${fv('name', L('Your name', 'اسمك'), 'text', '', 'user', '', 'autocomplete="name"')}
+      <div class="row2">
+        ${fv('email', L('Email', 'البريد الإلكتروني'), 'email', '', 'mail')}
+        ${fv('wa', L('WhatsApp', 'واتساب'), 'tel', '', 'phone', L('Include your country code, e.g. +962 7X XXX XXXX.', 'أضف رمز الدولة، مثل ‎+962 7X XXX XXXX.'), 'dir="ltr" autocomplete="tel"')}
+      </div>
     </div>`;
 }
 
@@ -774,54 +914,72 @@ function wizardStep4() {
     [L('Occasion', 'المناسبة'), W.occ !== '' ? L(OCC[W.occ][0], OCC[W.occ][1]) : ''],
     [L('Package', 'الباقة'), W.pkg],
     [L('Names', 'الأسماء'), W.names],
-    [L('Date / time', 'التاريخ'), W.date + ' ' + W.time],
+    [L('Date / time', 'التاريخ والوقت'), W.date + ' ' + W.time],
     [L('Venue', 'المكان'), W.venue],
     [L('Language', 'اللغة'), W.lang],
     [L('Delivery by', 'التسليم'), W.delivery],
     [L('Contact', 'التواصل'), `${W.name} · ${W.email} · ${W.wa}`],
   ];
   return `
-    <h2>${L('Review your request', 'راجع طلبك')}</h2>
-    <dl>${rows.map((r) => `<dt>${r[0]}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>
-    <div class="thumbs">
-      ${W.photos.map((p) => `<img src="${p}" alt="" style="width:70px;height:90px;object-fit:cover">`).join('')}
-    </div>
-    <label class="opt" style="margin-top:22px"><input type="checkbox" ${W.agree ? 'checked' : ''} onchange="W.agree=this.checked"> <span>${L(
-      'I agree to the privacy policy and terms (final text pending).',
-      'أوافق على سياسة الخصوصية والشروط (النص النهائي قيد الاعتماد).'
-    )}</span></label>
-    ${errMsg('agree')}
-    ${CONFIG.TURNSTILE_SITE_KEY ? '<div id="aurelle-turnstile" style="margin:16px 0"></div>' : `<p class="err">${L('Ordering is temporarily unavailable. Please contact AURELLE.', 'الطلبات غير متاحة مؤقتًا. يرجى التواصل مع أوريل.')}</p>`}
-    ${errMsg('turnstile_token')}
-    ${errMsg('sub')}`;
+    ${stepHead(L('Review your request', 'راجع طلبك'), L('Check everything below. You can go back to make changes.', 'راجع كل شيء أدناه. يمكنك الرجوع للتعديل.'))}
+    <dl class="summary" style="margin:0">${rows.map((r) => `<div class="dr"><dt>${r[0]}</dt><dd>${esc(r[1])}</dd></div>`).join('')}</dl>
+    <div class="thumbs">${W.photos.map((p, i) => `<div class="thumb"><img src="${p}" alt="${L('Photo', 'صورة')} ${i + 1}"></div>`).join('')}</div>
+    <div class="group">
+      <label class="check"><input type="checkbox" ${W.agree ? 'checked' : ''} onchange="W.agree=this.checked"> <span>${L(
+        'I agree to the privacy policy and terms (final text pending).',
+        'أوافق على سياسة الخصوصية والشروط (النص النهائي قيد الاعتماد).'
+      )}</span></label>
+      ${errMsg('agree')}
+      ${CONFIG.TURNSTILE_SITE_KEY ? '<div id="aurelle-turnstile" class="ts-box"></div>' : `<div class="alert error">${ico('alert-circle')}<span>${L('Ordering is temporarily unavailable. Please contact AURELLE.', 'الطلبات غير متاحة مؤقتًا. يرجى التواصل مع أوريل.')}</span></div>`}
+      <p id="ts-msg" class="err" role="alert"></p>
+      ${errMsg('turnstile_token')}
+      ${E.sub ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${esc(E.sub)}</span></div>` : ''}
+    </div>`;
 }
 
 function wizard() {
   const body = [wizardStep1, wizardStep2, wizardStep3, wizardStep4][step - 1]();
-  const nextLabel = busy
-    ? L('Saving…', 'جارٍ الحفظ…')
-    : step === 4
-      ? L('Submit request', 'إرسال الطلب')
-      : L('Continue', 'متابعة');
+  const nextLabel = busy ? L('Saving…', 'جارٍ الحفظ…') : step === 4 ? L('Submit request', 'إرسال الطلب') : L('Continue', 'متابعة');
+  const prog = `
+    <div class="wiz-progress narrow" aria-label="${L(`Step ${step} of 4`, `الخطوة ${step} من 4`)}">
+      <ol class="wiz-steps" style="list-style:none;margin:0;padding:0">
+        ${WSTEPS.map((t, i) => {
+          const n = i + 1;
+          const state = n < step ? 'done' : n === step ? 'current' : 'upcoming';
+          return `${i ? `<li class="conn ${n <= step ? 'done' : ''}" aria-hidden="true"></li>` : ''}
+            <li class="si ${state}"${n === step ? ' aria-current="step"' : ''}>
+              <span class="c">${state === 'done' ? ico('check') : n}</span>
+              <span class="t"><small>${L(`Step ${n} of 4`, `الخطوة ${n} من 4`)}</small><b>${L(t[0], t[1])}</b></span>
+            </li>`;
+        }).join('')}
+      </ol>
+      <div class="wiz-bar"><i style="width:${(step - 1) * 25 + 12.5}%"></i></div>
+    </div>`;
   return `
-    <div class="w sec" style="max-width:720px">
-      <div class="prog" aria-label="${L('Step', 'الخطوة')} ${step}/4">
-        ${[1, 2, 3, 4].map((i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}
-      </div>
-      ${body}
-      <div style="display:flex;justify-content:space-between;margin-top:34px">
-        ${step > 1 ? `<button class="o" onclick="step--;E={};go()">${L('Back', 'رجوع')}</button>` : '<span></span>'}
-        <button ${busy ? 'disabled' : ''} onclick="next()">${nextLabel}</button>
+    <div class="page-body">
+      ${secHead(L('Custom order', 'طلب خاص'), L('Begin your invitation', 'ابدأ دعوتك'),
+        L('A few details so we can design around your dress. It takes about five minutes — nothing is charged.',
+          'بعض التفاصيل لنصمّم حول فستانك. يستغرق الأمر خمس دقائق تقريبًا — دون أي رسوم.'), false, 'h1')}
+      ${prog}
+      <div class="card form-card narrow">
+        ${body}
+        <div class="actions">
+          ${step > 1 ? `<button class="btn ghost" onclick="step--;E={};go();scrollTo(0,0)">${ico('arrow-left', 'flip')} ${L('Back', 'رجوع')}</button>` : '<span></span>'}
+          <button class="btn" ${busy ? 'disabled aria-busy="true"' : ''} onclick="next()">${nextLabel}</button>
+        </div>
       </div>
     </div>`;
 }
 
-/** Validate, then downscale each photo to max 480px wide JPEG. */
+/** Validate, then convert each photo to JPEG (max 1600 px on the long edge, under the server's per-photo limit). */
+const PHOTO_MAX_EDGE = 1600;
+const PHOTO_MAX_CHARS = 1_900_000; // server rejects data URLs > 2,000,000 chars
+let photosPending = 0;
 function addFiles(fs) {
   E.photos = '';
   for (const f of fs) {
-    if (W.photos.length >= 5) {
-      E.photos = L('Maximum 5 photos.', 'الحد الأقصى 5 صور.');
+    if (W.photos.length + photosPending >= 5) {
+      E.photos = L('Maximum 5 photos — extra photos were not added.', 'الحد الأقصى 5 صور — لم تتم إضافة الصور الزائدة.');
       break;
     }
     if (!/^image\/(jpe?g|png|webp)$/.test(f.type) || f.size > 8e6) {
@@ -831,19 +989,33 @@ function addFiles(fs) {
       );
       continue;
     }
+    photosPending++;
     const r = new FileReader();
     r.onload = () => {
       const i = new Image();
       i.onload = () => {
-        const s = Math.min(1, 480 / i.width);
+        photosPending--;
+        const s = Math.min(1, PHOTO_MAX_EDGE / Math.max(i.width, i.height));
         const c = document.createElement('canvas');
-        c.width = i.width * s;
-        c.height = i.height * s;
+        c.width = Math.round(i.width * s);
+        c.height = Math.round(i.height * s);
         c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
-        if (W.photos.length < 5) W.photos.push(c.toDataURL('image/jpeg', 0.75));
+        let q = 0.88;
+        let url = c.toDataURL('image/jpeg', q);
+        while (url.length > PHOTO_MAX_CHARS && q > 0.4) {
+          q -= 0.08;
+          url = c.toDataURL('image/jpeg', q);
+        }
+        const total = W.photos.reduce((n, p) => n + p.length, 0) + url.length;
+        if (url.length > PHOTO_MAX_CHARS || total > 9_500_000) {
+          E.photos = L('This photo is too large even after compression. Please choose a smaller one.', 'الصورة كبيرة جدًا حتى بعد الضغط. اختر صورة أصغر.');
+        } else if (W.photos.length < 5) {
+          W.photos.push(url);
+        }
         go();
       };
       i.onerror = () => {
+        photosPending--;
         E.photos = L('Could not read the image — please try again.', 'تعذّر قراءة الصورة — حاول مجددًا.');
         go();
       };
@@ -854,6 +1026,12 @@ function addFiles(fs) {
   go();
 }
 
+/** Local date as YYYY-MM-DD. */
+const todayISO = () => {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
+
 function validate() {
   const e = {};
   const R = L('Required', 'مطلوب');
@@ -861,7 +1039,9 @@ function validate() {
     if (W.occ === '') e.occ = R;
     if (!W.pkg) e.pkg = R;
   }
-  if (step === 2 && !W.photos.length) {
+  if (step === 2 && photosPending) {
+    e.photos = L('Please wait — photos are still being prepared.', 'انتظر قليلًا — ما زالت الصور قيد التحضير.');
+  } else if (step === 2 && !W.photos.length) {
     e.photos = L('Please add at least one photo.', 'أضف صورة واحدة على الأقل.');
   }
   if (step === 3) {
@@ -870,6 +1050,10 @@ function validate() {
     });
     if (!/^\S+@\S+\.\S+$/.test(W.email)) e.email = L('Enter a valid email.', 'أدخل بريدًا صحيحًا.');
     if (W.wa && !/^[+\d][\d\s-]{6,}$/.test(W.wa)) e.wa = L('Enter a valid number.', 'أدخل رقمًا صحيحًا.');
+    const today = todayISO();
+    if (W.date && W.date < today) e.date = L('The event date cannot be in the past.', 'لا يمكن أن يكون تاريخ المناسبة في الماضي.');
+    if (W.delivery && W.delivery < today) e.delivery = L('The delivery date cannot be in the past.', 'لا يمكن أن يكون تاريخ التسليم في الماضي.');
+    else if (W.delivery && W.date && W.delivery > W.date) e.delivery = L('Delivery must be on or before the event date.', 'يجب أن يكون التسليم في موعد المناسبة أو قبله.');
   }
   if (step === 4 && !W.agree) e.agree = L('Please agree to continue.', 'يرجى الموافقة للمتابعة.');
   if (step === 4 && (!CONFIG.TURNSTILE_SITE_KEY || !W.turnstile_token)) e.turnstile_token = L('Please complete the security check.', 'يرجى إكمال التحقق الأمني.');
@@ -902,8 +1086,15 @@ async function next() {
   } catch (x) {
     busy = false;
     W.turnstile_token = '';
+    const msg = {
+      rate_limited: L('Too many attempts from your connection. Please wait an hour, or contact AURELLE on WhatsApp.', 'محاولات كثيرة من اتصالك. يرجى الانتظار ساعة أو التواصل مع أوريل عبر واتساب.'),
+      captcha: L('The security check expired. Please complete it again and resubmit.', 'انتهت صلاحية التحقق الأمني. يرجى إكماله مجددًا ثم الإرسال.'),
+      captcha_required: L('Please complete the security check.', 'يرجى إكمال التحقق الأمني.'),
+      validation: L('Some details are invalid. Please review your dates, contact details and photos.', 'بعض البيانات غير صحيحة. راجع التواريخ وبيانات التواصل والصور.'),
+      too_large: L('Your photos are too large. Please remove one and try again.', 'الصور كبيرة جدًا. احذف صورة وحاول مجددًا.'),
+    }[x && x.message];
     E = {
-      sub: L(
+      sub: msg || L(
         'We could not save your request. Nothing was submitted — please try again.',
         'تعذّر حفظ الطلب. لم يتم إرسال شيء — حاول مجددًا.'
       ),
@@ -915,19 +1106,24 @@ async function next() {
 /* ---------- Admin ---------- */
 function adminLogin() {
   return `
-    <div class="w sec" style="max-width:400px">
-      <h2>${L('Admin', 'الإدارة')}</h2>
-      <div class="pad card" style="margin-top:12px">
-        ${
-          CONFIG.SB
-            ? '<label for="em">Email</label><input id="em" type="email" autocomplete="username">'
-            : '<small>Demo only: password is <b>aurelle-demo</b>. Not secure.</small>'
-        }
-        <label for="pw">Password</label>
-        <input id="pw" type="password" onkeydown="if(event.key==='Enter')alog()">
-        <div class="err" id="pe" role="alert"></div>
-        <p><button onclick="alog()">Sign in</button></p>
-        ${CONFIG.SB ? '<p style="margin-top:14px"><button type="button" class="o" onclick="sendPasswordRecovery()">Forgot password? / نسيت كلمة المرور؟</button></p><p id="recovery-msg" role="status" style="font-size:13px"></p>' : ''}
+    <div class="auth">
+      <div class="card">
+        <a class="logo" href="#home" style="align-self:center"><img class="logo-auth" src="images/logo-full.png" alt="AURELLE — The Art of Elegant Invitations" width="677" height="361"></a>
+        <div class="step-head" style="text-align:center">
+          <div class="eyebrow">Atelier admin</div>
+          <h1 class="h-md">Sign in</h1>
+          <p class="body-sm">Manage requests, previews and payments.</p>
+        </div>
+        ${CONFIG.SB
+          ? `<div class="field"><label for="em">Email</label><div class="control">${ico('mail', 'ico')}<input id="em" type="email" autocomplete="username"></div></div>`
+          : '<div class="alert info"><span>Demo only: password is <b>aurelle-demo</b>. Not secure.</span></div>'}
+        <div class="field">
+          <label for="pw">Password</label>
+          <input id="pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')alog()">
+        </div>
+        <p class="err" id="pe" role="alert"></p>
+        <button class="btn block" onclick="alog()">Sign in</button>
+        ${CONFIG.SB ? '<button type="button" class="btn ghost" style="align-self:center" onclick="sendPasswordRecovery()">Forgot password? / نسيت كلمة المرور؟</button><p id="recovery-msg" role="status" class="help" style="text-align:center"></p>' : ''}
       </div>
     </div>`;
 }
@@ -950,8 +1146,9 @@ async function sendPasswordRecovery() {
       body: JSON.stringify({ email }),
     });
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      target.textContent = data.msg || data.message || 'Could not send recovery email. Please try later.';
+      target.textContent = res.status === 429
+        ? 'Too many recovery emails were requested. Please wait about an hour and try again. / تم طلب رسائل كثيرة، حاولي بعد ساعة تقريبًا.'
+        : 'Could not send recovery email. Please try later. / تعذّر إرسال رسالة الاستعادة، حاولي لاحقًا.';
       return;
     }
     target.textContent = 'If this account exists, recovery instructions will arrive by email. / إذا الحساب موجود، رح تصلك رسالة.';
@@ -960,122 +1157,176 @@ async function sendPasswordRecovery() {
   }
 }
 
+/** Allowed next statuses — mirrors check_status_transition() in 005_integrity.sql. */
+const NEXT = {
+  'Submitted': ['Under Review', 'Awaiting Payment', 'Declined', 'Cancelled', 'On Hold'],
+  'Under Review': ['Awaiting Payment', 'Declined', 'Cancelled', 'On Hold'],
+  'Awaiting Payment': ['In Design', 'Under Review', 'Cancelled', 'On Hold'],
+  'In Design': ['Preview Sent', 'Cancelled', 'On Hold'],
+  'Preview Sent': ['Revision Requested', 'Approved', 'Cancelled', 'On Hold'],
+  'Revision Requested': ['Preview Sent', 'Cancelled', 'On Hold'],
+  'Approved': ['Delivered', 'Revision Requested', 'On Hold'],
+  'On Hold': ['Under Review', 'Awaiting Payment', 'In Design', 'Preview Sent', 'Revision Requested', 'Approved', 'Cancelled'],
+  'Declined': ['Under Review'],
+  'Cancelled': ['Under Review'],
+  'Delivered': [],
+};
+
+/** JS string literal safe to place inside a double-quoted HTML attribute. */
+const jsAttr = (v) => esc(JSON.stringify(String(v)));
+
+const money = (n, cur) => (Number.isFinite(Number(n)) ? Number(n).toFixed(2) : '—') + (cur ? ' ' + cur : '');
+
 function adminDetail(r) {
-  const paid = r.payments.reduce((s, p) => s + Number(p.amt || 0), 0);
+  const paid = paidTotal(r);
+  const price = r.price === '' ? null : Number(r.price);
+  const balance = price == null ? null : price - paid;
+  const R = jsAttr(r.ref);
+  const next = NEXT[r.status] || [];
+  const options = [r.status, ...next];
+  const canDecide = next.includes('Awaiting Payment') && next.includes('Declined');
+  const cur = esc(r.currency || 'JOD');
+  const dr = (k, v) => `<div class="dr"><dt>${k}</dt><dd>${esc(v) || '—'}</dd></div>`;
   return `
-    <div class="w sec">
-      <a href="#admin">← Requests</a>
-      <h2 style="margin-top:10px">${esc(r.ref)} <span class="st">${r.status}</span></h2>
-      <div class="two" style="gap:26px">
-
-        <div class="pad card">
-          <h3>Customer</h3>
-          <dl>
-            <dt>Name</dt><dd>${esc(r.name)}</dd>
-            <dt>Email</dt><dd>${esc(r.email)}</dd>
-            <dt>WhatsApp</dt><dd>${esc(r.wa)}</dd>
-            <dt>Occasion</dt><dd>${OCC[r.occ][0]} · ${esc(r.pkg)}</dd>
-            <dt>Names</dt><dd>${esc(r.names)}</dd>
-            <dt>Event</dt><dd>${esc(r.date)} ${esc(r.time)} · ${esc(r.venue)}</dd>
-            <dt>Language</dt><dd>${esc(r.lang)}</dd>
-            <dt>Wanted by</dt><dd>${esc(r.delivery)}</dd>
-            <dt>Preferences</dt><dd>${esc(r.prefs) || '—'}</dd>
-            <dt>Wording</dt><dd>${esc(r.wording) || '—'}</dd>
-          </dl>
-          <div class="thumbs">${r.photos.map((p) => `<img src="${p}" alt="Dress photo">`).join('')}</div>
-        </div>
-
-        <div class="pad card">
-          <h3>Management</h3>
-          <label for="ps">Status</label>
-          <select id="ps" onchange="upd('${r.ref}',x=>x.status=this.value)">
-            ${ST.map((s) => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('')}
-          </select>
-          <p>
-            <button class="s" onclick="upd('${r.ref}',x=>x.status='Awaiting Payment')">Accept</button>
-            <button class="s o" onclick="upd('${r.ref}',x=>x.status='Declined')">Decline</button>
-          </p>
-          <div class="two">
-            <div>
-              <label for="pp">Agreed price (set by business)</label>
-              <input id="pp" value="${esc(r.price)}" onchange="upd('${r.ref}',x=>x.price=this.value,1)">
-            </div>
-            <div>
-              <label for="pd">Deadline</label>
-              <input id="pd" type="date" value="${esc(r.deadline)}" onchange="upd('${r.ref}',x=>x.deadline=this.value,1)">
-            </div>
-          </div>
-          <label for="pn">Internal notes</label>
-          <textarea id="pn" rows="3" onchange="upd('${r.ref}',x=>x.notes=this.value,1)">${esc(r.notes)}</textarea>
-
-          <h3 style="margin-top:22px">Payments (confirmed)</h3>
-          ${r.payments.map((p) => `<div>${esc(p.date)} · ${esc(p.amt)} · ${esc(p.method)}</div>`).join('') || '<small>None recorded.</small>'}
-          <div class="two">
-            <input id="pa" type="number" min="0" placeholder="Amount">
-            <input id="pm" placeholder="Method (e.g. bank transfer)">
-          </div>
-          <p>
-            <button class="s" onclick="pay('${r.ref}')">Record confirmed payment</button>
-            <small>Total: ${paid}</small>
-          </p>
-          <small>Previews, final files and portfolio uploads: wire to storage before launch.</small>
-        </div>
-
+      <p><a class="btn ghost" href="#admin">${ico('arrow-left-accent', 'flip')} All requests</a></p>
+      <div class="admin-head">
+        <h1 dir="ltr">${esc(r.ref)}</h1>
+        ${badge(r.status)}
+        <span class="sp"></span>
+        <span class="body-sm" style="color:var(--text-3)">Submitted ${esc(r.created)}</span>
       </div>
-    </div>`;
+      <div class="admin-cols">
+        <section class="card" aria-labelledby="cust-h">
+          <h2 class="h-md" id="cust-h">Customer</h2>
+          <dl class="grid-2" style="margin:0">
+            ${dr('Name', r.name)}${dr('Email', r.email)}${dr('WhatsApp', r.wa)}
+            ${dr('Occasion · package', OCC[r.occ][0] + ' · ' + r.pkg)}${dr('Names', r.names)}
+            ${dr('Event', [r.date, r.time, r.venue].filter(Boolean).join(' · '))}${dr('Language', r.lang)}${dr('Wanted by', r.delivery)}
+          </dl>
+          <div class="note-box"><div class="label-caps">Design preferences</div><p>${esc(r.prefs) || '—'}</p></div>
+          <div class="note-box"><div class="label-caps">Custom wording</div><p>${esc(r.wording) || '—'}</p></div>
+          <div class="group" style="gap:var(--s3)">
+            <div class="label-caps">Dress photos (${r.photos.length})</div>
+            <div class="thumbs">${r.photos.map((p, i) => `<a class="thumb" href="${esc(p)}" target="_blank" rel="noopener noreferrer"><img src="${esc(p)}" alt="Dress photo ${i + 1}"></a>`).join('') || '<span class="body-sm">No photos.</span>'}</div>
+          </div>
+        </section>
+
+        <section class="card raised" aria-labelledby="mgmt-h">
+          <div class="mgmt-head"><h2 class="h-md" id="mgmt-h">Management</h2><span id="savestate" role="status" aria-live="polite" class="save-ind ${saveClass()}">${saveInner()}</span></div>
+          <div class="field">
+            <label for="ps">Status</label>
+            <select id="ps" onchange="upd(${R},x=>x.status=this.value)" ${options.length < 2 ? 'disabled' : ''}>
+              ${options.map((s) => `<option ${s === r.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+            </select>
+            <p class="help">${next.length ? 'Next allowed: ' + esc(next.join(', ')) : 'Final status — no further changes.'}</p>
+          </div>
+          <div class="row2">
+            <button class="btn" ${canDecide ? `onclick="upd(${R},x=>x.status='Awaiting Payment')"` : 'disabled'}>${ico('check-accept')} Accept</button>
+            <button class="btn secondary" ${canDecide ? `onclick="upd(${R},x=>x.status='Declined')"` : 'disabled'}>${ico('x-decline')} Decline</button>
+          </div>
+          <p class="caption">Accept / Decline are available while a request is Submitted or Under Review.</p>
+          <div class="row2">
+            <div class="field"><label for="pp">Agreed price (${cur})</label><input id="pp" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r.price)}" onchange="upd(${R},x=>x.price=this.value,1)"></div>
+            <div class="field"><label for="pd">Deadline</label><input id="pd" type="date" value="${esc(r.deadline)}" onchange="upd(${R},x=>x.deadline=this.value,1)"></div>
+          </div>
+          <div class="field">
+            <label for="pn">Internal notes</label>
+            <textarea id="pn" rows="3" onchange="upd(${R},x=>x.notes=this.value,1)">${esc(r.notes)}</textarea>
+          </div>
+
+          <div class="divider-top">
+            <h3 class="h-sm">Payments</h3>
+            ${r.payments.map((p) => `
+              <div class="pay-row${p.kind === 'refund' ? ' refund' : ''}">
+                <div class="m"><small>${esc(p.date)}</small><span>${esc(p.method)}</span></div>
+                ${p.kind === 'refund' ? '<span class="tag-refund">Refund</span>' : ''}
+                <span class="amt">${p.kind === 'refund' ? '− ' : ''}${esc(money(p.amt, r.currency))}</span>
+              </div>`).join('') || '<p class="body-sm">None recorded.</p>'}
+          </div>
+          <div class="pay-summary">
+            <div class="dr-inline"><span class="k">Paid</span><span>${esc(money(paid, r.currency))}</span></div>
+            <div class="dr-inline"><span class="k">${balance == null ? 'Balance' : balance > 0 ? 'Balance due' : balance < 0 ? 'Overpaid' : 'Balance'}</span>
+              ${balance == null ? '<span class="body-sm">Set the agreed price</span>'
+                : balance > 0 ? `<span class="due">${esc(money(balance, r.currency))}</span>`
+                : balance < 0 ? `<span class="over">${esc(money(-balance, r.currency))}</span>`
+                : '<span class="full">Fully paid ✓</span>'}
+            </div>
+          </div>
+          <div class="group" style="gap:var(--s4)">
+            <div class="group-label">Record a payment</div>
+            <div class="row2">
+              <div class="field"><label for="pa">Amount (${cur})</label><input id="pa" type="number" min="0.01" step="0.01" inputmode="decimal" oninput="PAY_KEY=null"></div>
+              <div class="field"><label for="pm">Method</label><input id="pm" list="pay-methods" maxlength="60" placeholder="e.g. CliQ" oninput="PAY_KEY=null"></div>
+            </div>
+            <datalist id="pay-methods"><option>Bank transfer (CliQ)</option><option>Cash</option><option>Card</option></datalist>
+            <label class="check"><input type="checkbox" id="pr" onchange="PAY_KEY=null"> <span>This is a refund</span></label>
+            <button class="btn secondary block" id="paybtn" onclick="pay(${R})">${ico('plus')} Record confirmed payment</button>
+            <div id="paymsg" class="alert error" role="alert"></div>
+          </div>
+          <p class="caption">Previews, final files and portfolio uploads: wire to storage before launch.</p>
+        </section>
+      </div>`;
 }
 
 function adminList(all) {
   const l = all.filter(
-    (r) =>
-      (!sf || r.status === sf) &&
-      (!q || (r.ref + r.name + r.names + r.email).toLowerCase().includes(q.toLowerCase()))
+    (r) => (!sf || r.status === sf) && (!q || (r.ref + r.name + r.names + r.email).toLowerCase().includes(q.toLowerCase()))
   );
   const rows =
-    l
-      .map(
-        (r) => `
-        <tr class="r" tabindex="0" onclick="location.hash='admin-${r.ref}'" onkeydown="if(event.key==='Enter')location.hash='admin-${r.ref}'">
-          <td>${esc(r.ref)}</td>
+    l.map((r) => {
+      const h = esc(JSON.stringify('admin-' + r.ref));
+      return `
+        <tr class="r" tabindex="0" onclick="location.hash=${h}" onkeydown="if(event.key==='Enter')location.hash=${h}">
+          <td><a class="ref-link" href="#admin-${esc(r.ref)}" dir="ltr">${esc(r.ref)}</a></td>
           <td>${esc(r.name)}</td>
-          <td>${OCC[r.occ][0]}</td>
+          <td>${esc(OCC[r.occ][0])}</td>
           <td>${esc(r.date)}</td>
-          <td><span class="st">${r.status}</span></td>
-        </tr>`
-      )
-      .join('') || '<tr><td colspan="5">No matching requests.</td></tr>';
-
+          <td>${badge(r.status)}</td>
+          <td>${esc(r.created)}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="6">No matching requests.</td></tr>';
   return `
-    <div class="w sec">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-        <h2>Requests</h2>
-        <button class="o s" onclick="alogout()">Sign out</button>
+      <div class="admin-head">
+        <h1>Requests</h1>
+        <span class="count">${l.length} of ${all.length}</span>
       </div>
-      ${LOADERR ? `<div class="err" role="alert">${LOADERR}</div>` : ''}
-      <div class="two">
-        <input id="sq" placeholder="Search ref, name, email" value="${esc(q)}" oninput="q=this.value;go('sq')" aria-label="Search">
-        <select aria-label="Status" onchange="sf=this.value;go()">
-          <option value="">All statuses</option>
-          ${ST.map((s) => `<option ${s === sf ? 'selected' : ''}>${s}</option>`).join('')}
-        </select>
+      ${LOADERR ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${esc(LOADERR)}</span></div>` : ''}
+      <div class="toolbar">
+        <div class="field"><label for="sq">Search</label><div class="control">${ico('search', 'ico')}<input id="sq" placeholder="Reference, name or email" value="${esc(q)}" oninput="q=this.value;go('sq')"></div></div>
+        <div class="field sel"><label for="sfl">Status</label>
+          <select id="sfl" onchange="sf=this.value;go()">
+            <option value="">All statuses</option>
+            ${ST.map((s) => `<option ${s === sf ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+          </select>
+        </div>
       </div>
-      <div class="tbl" style="margin-top:18px">
+      <div class="tbl">
         <table>
-          <tr><th>Ref</th><th>Customer</th><th>Occasion</th><th>Event</th><th>Status</th></tr>
-          ${rows}
+          <thead><tr><th>Reference</th><th>Customer</th><th>Occasion</th><th>Event date</th><th>Status</th><th>Submitted</th></tr></thead>
+          <tbody>${rows}</tbody>
         </table>
-      </div>
-    </div>`;
+      </div>`;
 }
 
+/** Admin pages: admin bar + body. */
+const adminShell = (inner, signedIn = true) => `
+  <div class="admin-bar"><div class="bar">
+    <div class="left">
+      <a class="logo" href="#admin"><img class="logo-img sm" src="images/logo-header.png" alt="AURELLE" width="670" height="349"></a>
+      <span class="vr"></span><span class="eyebrow">Atelier admin</span>
+    </div>
+    ${signedIn ? `<button class="btn ghost" onclick="alogout()">${ico('log-out')} Sign out</button>` : '<a class="btn ghost" href="#home">Back to site</a>'}
+  </div></div>
+  ${signedIn ? `<div class="admin-body">${inner}</div>` : inner}`;
+
 function admin(id) {
-  if (!isAdmin()) return adminLogin();
+  if (!isAdmin()) return adminShell(adminLogin(), false);
   const all = Svc.all();
   if (id) {
     const r = all.find((x) => x.ref === id);
-    return r ? adminDetail(r) : P.nf();
+    return adminShell(r ? adminDetail(r) : '<div class="alert error">' + ico('alert-circle') + '<span>Request not found.</span></div>');
   }
-  return adminList(all);
+  return adminShell(adminList(all));
 }
 
 async function alog() {
@@ -1091,7 +1342,7 @@ async function alog() {
         $('#pe').textContent = 'Incorrect email or password.';
         return;
       }
-      sessionStorage.setItem('aur_tok', j.access_token);
+      storeSession(j);
       LOADED = false;
       go();
     } catch (e) {
@@ -1112,66 +1363,174 @@ async function alog() {
 }
 
 function alogout() {
+  const t = tok();
+  if (CONFIG.SB && t) {
+    // Revoke the session on the server too (best effort).
+    fetch(CONFIG.SB + '/auth/v1/logout', { method: 'POST', headers: { apikey: CONFIG.SB_KEY, Authorization: 'Bearer ' + t } }).catch(() => {});
+  }
   try {
-    sessionStorage.removeItem('aur_tok');
-    sessionStorage.removeItem('aur_admin');
+    ['aur_tok', 'aur_rt', 'aur_exp', 'aur_admin'].forEach((k) => sessionStorage.removeItem(k));
   } catch (e) {}
   LOADED = false;
   ROWS = [];
   go();
 }
 
-let adminSaving = false;
-async function upd(ref, fn, quiet) {
-  if (adminSaving) return;
-  adminSaving = true;
-  try {
-    await Svc.update(ref, fn);
-    if (!quiet) go();
-  } catch (e) {
-    alert('Save failed. Reloading from Supabase: ' + e.message);
-    LOADED = false;
-    await loadRows();
-  } finally { adminSaving = false; }
+/* ---------- Admin saves: queued, never dropped ---------- */
+let saveChain = Promise.resolve();
+let pendingSaves = 0;
+let lastSave = ''; // '', 'ok', 'fail'
+const saveLabel = () =>
+  pendingSaves ? 'Saving…' : lastSave === 'ok' ? 'All changes saved' : lastSave === 'fail' ? 'Last change was NOT saved — data reloaded.' : '';
+const saveClass = () => (pendingSaves ? '' : lastSave === 'ok' ? 'ok' : lastSave === 'fail' ? 'fail' : '');
+const saveInner = () => {
+  const t = saveLabel();
+  return t ? (saveClass() === 'ok' ? ico('check-circle') : '') + `<span>${esc(t)}</span>` : '';
+};
+function showSaveState() {
+  const el = $('#savestate');
+  if (el) {
+    el.className = 'save-ind ' + saveClass();
+    el.innerHTML = saveInner();
+  }
+}
+addEventListener('beforeunload', (e) => {
+  if (pendingSaves) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+/** Queue a change; each change is saved in order, even if the admin edits quickly. */
+function upd(ref, fn, quiet) {
+  pendingSaves++;
+  showSaveState();
+  saveChain = saveChain.then(async () => {
+    try {
+      await Svc.update(ref, fn);
+      lastSave = 'ok';
+      if (!quiet) go();
+    } catch (e) {
+      lastSave = 'fail';
+      alert('Save failed: ' + friendlyDbError(e.message) + '\nThe request will be reloaded from the database.');
+      if (CONFIG.SB) {
+        LOADED = false;
+        await loadRows();
+      } else go();
+    } finally {
+      pendingSaves--;
+      showSaveState();
+    }
+  });
+  return saveChain;
 }
 
+/** Turn PostgREST / trigger errors into short admin-facing text. */
+function friendlyDbError(m) {
+  m = String(m || '');
+  const i = m.indexOf(': ');
+  return (i > 0 ? m.slice(i + 2) : m).slice(0, 200);
+}
+
+/** Idempotency key for the payment currently being entered (reused on retry). */
+let PAY_KEY = null;
+
 async function pay(ref) {
-  if (adminSaving) return;
-  const amount = $('#pa').value;
-  const method = $('#pm').value || '—';
-  if (!(Number(amount) > 0)) return;
-  await upd(ref, (x) => {
-    x.payments.push({ amt: amount, method, date: new Date().toISOString().slice(0, 10) });
-    if (x.status === 'Awaiting Payment') x.status = 'In Design';
+  const msg = $('#paymsg');
+  const btn = $('#paybtn');
+  const amount = Number($('#pa').value);
+  const method = $('#pm').value.trim() || '—';
+  const refund = !!$('#pr')?.checked;
+  msg.textContent = '';
+  if (!(amount > 0) || !/^\d+(\.\d{1,2})?$/.test($('#pa').value.trim())) {
+    msg.textContent = 'Enter an amount greater than 0 (max 2 decimals).';
+    return;
+  }
+  const r = Svc.all().find((x) => x.ref === ref);
+  const paid = paidTotal(r);
+  if (refund && amount > paid) {
+    msg.textContent = 'A refund cannot exceed the amount paid (' + paid.toFixed(2) + ').';
+    return;
+  }
+  if (!refund && r.price !== '' && paid + amount > Number(r.price) &&
+      !confirm(`Total paid would be ${(paid + amount).toFixed(2)}, more than the agreed price ${Number(r.price).toFixed(2)}. Record anyway?`)) return;
+  if (!confirm(`${refund ? 'Record REFUND' : 'Record payment'} of ${amount.toFixed(2)} (${method}) for ${ref}?`)) return;
+
+  PAY_KEY = PAY_KEY || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+  btn.disabled = true;
+  pendingSaves++;
+  showSaveState();
+  saveChain = saveChain.then(async () => {
+    try {
+      if (CONFIG.SB) {
+        await sbf('/rest/v1/rpc/record_payment', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_ref: ref, p_amount: amount, p_method: method,
+            p_paid_on: new Date().toISOString().slice(0, 10), p_key: PAY_KEY, p_kind: refund ? 'refund' : 'payment',
+          }),
+        });
+        PAY_KEY = null;
+        lastSave = 'ok';
+        LOADED = false;
+        await loadRows(); // show exactly what the database recorded
+      } else {
+        await Svc.update(ref, (x) => {
+          x.payments.push({ amt: amount, method, date: new Date().toISOString().slice(0, 10), kind: refund ? 'refund' : 'payment' });
+          if (!refund && x.status === 'Awaiting Payment') x.status = 'In Design';
+        });
+        PAY_KEY = null;
+        lastSave = 'ok';
+        go();
+      }
+    } catch (e) {
+      // Keep PAY_KEY: retrying the same payment can never create a duplicate.
+      const m = $('#paymsg');
+      if (m) m.textContent = 'Payment NOT recorded: ' + friendlyDbError(e.message) + ' — you can safely retry.';
+      const b = $('#paybtn');
+      if (b) b.disabled = false;
+    } finally {
+      pendingSaves--;
+      showSaveState();
+    }
   });
-  go();
+  return saveChain;
 }
 
 /* ---------- Router ---------- */
-function renderChrome() {
+function renderChrome(page) {
   const root = document.documentElement;
   root.lang = lang;
   root.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.body.classList.toggle('is-admin', page === 'admin');
 
-  $('#lg').textContent = lang === 'ar' ? 'EN' : 'عربي';
+  $('#lgt').textContent = lang === 'ar' ? 'EN' : 'عربي';
+  $('#lg').setAttribute('aria-label', lang === 'ar' ? 'Switch to English' : 'التبديل إلى العربية');
+  $('#cta').textContent = L('Custom order', 'اطلب تصميمك');
 
-  const demo = $('#demo');
-  demo.style.display = CONFIG.SB ? 'none' : '';
-  demo.textContent = L(
-    'Preview with sample data — requests are stored in this browser only; no backend is connected.',
-    'معاينة ببيانات تجريبية — تُحفظ الطلبات في هذا المتصفح فقط ولا يوجد خادم متصل.'
-  );
+  const links = NAV.map((n) => `<a href="#${n[0]}"${page === n[0] ? ' aria-current="page"' : ''}>${L(n[1][0], n[1][1])}</a>`).join('');
+  $('#links').innerHTML = links;
+  $('#mm').innerHTML = links + `<a class="cta" href="#order">${L('Custom order', 'اطلب تصميمك')}</a>`;
 
-  const nl =
-    NAV.map((n) => `<a href="#${n[0]}">${L(n[1][0], n[1][1])}</a>`).join('') +
-    `<a href="#order" style="color:var(--gold)">${L('Custom order', 'اطلب تصميمك')}</a>`;
-  $('#links').innerHTML = nl;
-  $('#mm').innerHTML = nl;
-
+  const col = (title, items) => `<div class="col"><div class="eyebrow">${title}</div>${items.map((i) => `<a href="${i[0]}">${i[1]}</a>`).join('')}</div>`;
   $('#foot').innerHTML = `
-    <div class="logo" style="font-size:20px">AURELLE</div>
-    <div>${L('The Art of Elegant Invitations', 'فن الدعوات الأنيقة')}</div>
-    <p><a href="#info">${L('Policies & Contact', 'السياسات والتواصل')}</a> · <a href="#admin">Admin${CONFIG.SB ? '' : ' (demo)'}</a></p>`;
+    <div class="inner">
+      <div class="top">
+        <div>
+          <a class="logo dark" href="#home"><img class="logo-foot" src="images/logo-light.png" alt="AURELLE — The Art of Elegant Invitations" width="677" height="361"></a>
+        </div>
+        <div class="cols">
+          ${col(L('Explore', 'استكشف'), [['#portfolio', L('Portfolio', 'المعرض')], ['#how', L('How it works', 'كيف نعمل')], ['#order', L('Custom order', 'اطلب تصميمك')], ['#track', L('Track order', 'تتبّع طلبك')]])}
+          ${col(L('Atelier', 'الأتيليه'), [['#about', L('About', 'عنّا')], ['#info', L('FAQ', 'الأسئلة الشائعة')], ['#info', L('Policies', 'السياسات')]])}
+          ${col(L('Contact', 'تواصل'), [['#info', L('Contact details', 'بيانات التواصل')]])}
+        </div>
+      </div>
+      <hr>
+      <div class="bottom">
+        <span>© ${new Date().getFullYear()} AURELLE Atelier. ${L('All rights reserved.', 'جميع الحقوق محفوظة.')}</span>
+        <span><a href="#info">${L('Privacy · Terms', 'الخصوصية · الشروط')}</a> · <a href="#admin">Admin${CONFIG.SB ? '' : ' (demo)'}</a></span>
+      </div>
+    </div>`;
 }
 
 /** Render the page for the current #hash. `focus` = id of an input to keep focused. */
@@ -1182,7 +1541,7 @@ function go(focus) {
   const k = i < 0 ? h : h.slice(0, i);
   const a = i < 0 ? '' : h.slice(i + 1);
 
-  renderChrome();
+  renderChrome(k);
 
   let o;
   if (k === 'order') {
@@ -1206,7 +1565,7 @@ function go(focus) {
   } else if (k === 'admin') {
     if (CONFIG.SB && isAdmin() && !LOADED) {
       loadRows();
-      o = '<div class="w sec">Loading…</div>';
+      o = adminShell('<p class="lead" role="status">Loading requests…</p>');
     } else {
       o = admin(a);
     }
@@ -1223,12 +1582,20 @@ function go(focus) {
   if (k === 'order' && step === 4 && W && !busy && CONFIG.TURNSTILE_SITE_KEY) {
     const target = document.getElementById('aurelle-turnstile');
     if (target && window.turnstile) {
-      W.turnstile_token = '';
+      const note = (t) => { const n = document.getElementById('ts-msg'); if (n) n.textContent = t; };
       window.turnstile.render(target, {
         sitekey: CONFIG.TURNSTILE_SITE_KEY,
-        callback: token => { if (W) W.turnstile_token = token; },
-        'expired-callback': () => { if (W) W.turnstile_token = ''; },
-        'error-callback': () => { if (W) W.turnstile_token = ''; }
+        callback: (token) => { if (W) W.turnstile_token = token; note(''); },
+        'expired-callback': () => {
+          if (W) W.turnstile_token = '';
+          note(L('The security check expired — please verify again.', 'انتهت صلاحية التحقق — يرجى التحقق مجددًا.'));
+        },
+        'error-callback': () => {
+          if (W) W.turnstile_token = '';
+          note(L('Security check failed. Please refresh the page, try another browser or turn off VPN — or contact AURELLE on WhatsApp.',
+                 'فشل التحقق الأمني. حدّث الصفحة أو جرّب متصفحًا آخر أو أوقف الـ VPN — أو تواصل مع أوريل عبر واتساب.'));
+          return true;
+        },
       });
     }
   }
