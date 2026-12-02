@@ -23,11 +23,13 @@ const IMG = {
     pink: 'images/invitation-pink.jpg',
     navy: 'images/invitation-navy.jpg',
     ivory: 'images/invitation-ivory.jpg',
+    green: 'images/invitation-green.webp',
   },
   dress: {
     pink: 'images/dress-pink.jpg',
     navy: 'images/dress-navy.jpg',
     ivory: 'images/dress-ivory.jpg',
+    green: 'images/dress-green.webp',
   },
 };
 
@@ -596,6 +598,19 @@ const P = {
         </div>
       </section>
     </div>
+
+    <section class="band weave-band" aria-labelledby="weave-title">
+      <div class="w stack">
+        <h2 class="weave-title" id="weave-title">${L('The Details You Love,<br><em>Woven Into Your Invitation</em>', 'التفاصيل التي تحبّينها،<br><em>منسوجة في دعوتك</em>')}</h2>
+        <figure class="weave">
+          <div class="weave-side"><img class="weave-inv" src="${IMG.inv.green}" alt="${L('Katb Kitab invitation for Farah & Omar, in soft green tulle with embroidered flowers', 'دعوة عقد قران فرح وعمر بتول أخضر ناعم وزهور مطرّزة')}" loading="lazy"></div>
+          <div class="weave-side"><img class="weave-dress" src="${IMG.dress.green}" alt="${L('Sage green tulle gown with floral embroidery', 'فستان من التول الأخضر مع تطريز زهري')}" loading="lazy"></div>
+          <span class="weave-lens" aria-hidden="true"></span>
+          <svg class="weave-arrow" viewBox="0 0 300 130" aria-hidden="true"><path d="M262 6C250 92 160 128 18 86" /><path d="M40 66 18 86l28 10" /></svg>
+          <figcaption class="sr-only">${L('The embroidered bodice of the dress inspired the floral tulle frame of the invitation.', 'ألهم تطريز صدر الفستان الإطار الزهري المصنوع من التول في الدعوة.')}</figcaption>
+        </figure>
+      </div>
+    </section>
 
     <section class="band white">
       <div class="w stack">

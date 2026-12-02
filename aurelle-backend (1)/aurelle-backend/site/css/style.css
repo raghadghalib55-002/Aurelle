@@ -467,6 +467,58 @@ tr.r:hover td { background: var(--bg); }
   .admin-tabs a { padding: var(--s2) var(--s3); }
 }
 
+/* ---------- Home: dress → invitation comparison ---------- */
+.weave-band { background: linear-gradient(180deg, var(--bg) 0%, var(--bg-ivory-deep) 100%); }
+.weave-title { font: 400 44px/52px var(--serif); text-align: center; color: var(--text); }
+.weave-title em { display: inline-block; font-size: 1.32em; line-height: 1.15; font-style: italic; color: var(--text-accent); }
+.weave {
+  --lens: 220px;
+  position: relative; width: 100%; margin: 0;
+  display: grid; grid-template-columns: 1fr 1fr; align-items: center;
+  padding: var(--s10) var(--s8);
+  border: 1px solid var(--line-strong); border-radius: 28px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.weave::before { /* centre divider */
+  content: ''; position: absolute; top: var(--s3); bottom: var(--s3); inset-inline-start: 50%;
+  width: 1px; background: var(--line-strong);
+}
+.weave-side { display: flex; justify-content: center; }
+.weave-inv, .weave-dress { border-radius: var(--r-lg); box-shadow: var(--shadow-lg); object-fit: cover; background: var(--bg-champagne); }
+.weave-inv { width: min(343px, 66%); aspect-ratio: 9 / 16; border-radius: var(--r-sm); }
+.weave-dress { width: min(392px, 72%); aspect-ratio: 2 / 3; object-position: center top; }
+.weave-lens { /* magnified bodice detail */
+  position: absolute; z-index: 1; top: 24%;
+  inset-inline-start: calc(50% + 50px - var(--lens) / 2);
+  width: var(--lens); height: var(--lens); border-radius: 50%;
+  background: var(--bg-champagne) url(../images/dress-green.webp) no-repeat 48% 20% / 300% auto;
+  border: 7px solid var(--art-ivory);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 0 0 12px rgba(251, 248, 243, 0.55), 0 0 0 13px var(--gold-light), var(--shadow-lg);
+}
+.weave-arrow {
+  position: absolute; z-index: 1; width: 300px; height: 130px;
+  top: calc(24% + var(--lens) * 0.68);
+  inset-inline-start: calc(50% - 108px);
+  fill: none; stroke: var(--text-accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+}
+[dir='rtl'] .weave-arrow { transform: scaleX(-1); }
+[dir='rtl'] .weave-title { font: 400 40px/64px 'Amiri', var(--serif); }
+[dir='rtl'] .weave-title em { font-size: 1.2em; }
+@media (max-width: 1200px) {
+  .weave { --lens: 180px; }
+  .weave-arrow { width: 240px; height: 104px; inset-inline-start: calc(50% - 100px); }
+}
+@media (max-width: 760px) {
+  .weave-title { font-size: 28px; line-height: 34px; }
+  .weave-title em { font-size: 1.18em; }
+  [dir='rtl'] .weave-title { font-size: 28px; line-height: 46px; }
+  .weave { --lens: 88px; padding: var(--s6) var(--s3); border-radius: 20px; }
+  .weave-inv { width: 82%; }
+  .weave-dress { width: 86%; }
+  .weave-lens { top: 28%; inset-inline-start: calc(50% + 26px - var(--lens) / 2); border-width: 4px; box-shadow: 0 0 0 1px var(--line-strong), 0 0 0 6px rgba(251, 248, 243, 0.55), 0 0 0 7px var(--gold-light), var(--shadow-lg); }
+  .weave-arrow { width: 120px; height: 52px; stroke-width: 2.6; top: calc(30% + var(--lens) * 0.7); inset-inline-start: calc(50% - 58px); }
+}
+
 /* Package prices */
 .pk-price { margin-top: var(--s3); font: 500 22px/28px var(--serif); color: var(--text-accent); }
 .pk-card { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
