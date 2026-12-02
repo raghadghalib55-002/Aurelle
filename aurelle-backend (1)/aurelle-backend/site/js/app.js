@@ -30,6 +30,7 @@ const IMG = {
     navy: 'images/dress-navy.jpg',
     ivory: 'images/dress-ivory.jpg',
     green: 'images/dress-green.webp',
+    lace: 'images/dress-ivory-lace.webp',
   },
 };
 
@@ -624,7 +625,7 @@ const P = {
 
     <section class="band">
       <div class="w concept">
-        <img class="photo" src="${IMG.dress.ivory}" alt="${L('Embroidery detail', 'تفاصيل التطريز')}" loading="lazy">
+        <img class="photo" src="${IMG.dress.lace}" alt="${L('Ivory satin gown with beaded floral lace trim', 'فستان ساتان عاجي بحواف دانتيل مطرّزة بالخرز')}" loading="lazy">
         <div class="copy">
           ${secHead(L('Our approach', 'أسلوبنا'), L('From couture to correspondence', 'من الأزياء الراقية إلى الدعوة'),
             L('Your dress is the brief. We study its fabric, embroidery and silhouette, then carry those details into every line of your invitation.',

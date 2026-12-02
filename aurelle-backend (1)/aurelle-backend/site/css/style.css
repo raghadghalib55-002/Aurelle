@@ -178,7 +178,7 @@ p { margin: 0; }
 
 /* ---------- Concept ---------- */
 .concept { display: flex; gap: 96px; align-items: center; }
-.concept .photo { width: 560px; height: 620px; object-fit: cover; border-radius: var(--r-sm); flex-shrink: 0; background: var(--art-blush); }
+.concept .photo { width: 560px; height: 620px; object-fit: cover; object-position: center 22%; border-radius: var(--r-sm); flex-shrink: 0; background: var(--art-blush); }
 .concept .copy { display: flex; flex-direction: column; gap: var(--s8); flex: 1; }
 .pillar { display: flex; gap: var(--s6); border-top: 1px solid var(--line-strong); padding-top: var(--s5); }
 .pillar .num { font: 500 30px/36px var(--serif); color: var(--gold); width: 48px; flex-shrink: 0; }
