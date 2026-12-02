@@ -524,5 +524,23 @@ tr.r:hover td { background: var(--bg); }
 .pk-price { margin-top: var(--s3); font: 500 22px/28px var(--serif); color: var(--text-accent); }
 .pk-card { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
 .pk-card .field { width: 100%; }
+.pk-card.pk-hidden { opacity: .75; border-style: dashed; }
+.pk-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.pk-tag { font: 500 12px/16px var(--sans); padding: 2px 10px; border-radius: var(--r-full); background: var(--bg-disabled); color: var(--text-2); }
+.pk-row { display: grid; grid-template-columns: 2fr 1fr; gap: var(--s3); width: 100%; }
+.pk-check { display: flex; align-items: center; gap: var(--s2); font-size: 14px; color: var(--text); cursor: pointer; }
+.pk-check input { width: 18px; height: 18px; accent-color: var(--brand); }
+.pk-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pk-card textarea { min-height: 64px; }
+.ct-card { display: flex; flex-direction: column; gap: var(--s6); max-width: 880px; }
+.ct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5) var(--s6); }
+@media (max-width: 760px) { .ct-grid { grid-template-columns: 1fr; } }
+/* Public contact list (FAQ & Contact) */
+.contact-list { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s3); }
+.contact-row { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s4); background: var(--bg-canvas); border: 1px solid var(--line); border-radius: var(--r-md); text-decoration: none; color: var(--text); max-width: 420px; }
+a.contact-row:hover { border-color: var(--line-strong); }
+.contact-row .ci { width: 40px; height: 40px; border-radius: 20px; background: var(--brand-subtle); display: grid; place-items: center; flex-shrink: 0; }
+.contact-row small { display: block; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.contact-row b { font-weight: 500; font-size: 15px; }
 .ok-text { color: #3d7a4f; }
 .err-text { color: #b3413a; }

@@ -67,34 +67,101 @@ const OCC = [
   ['Other', 'أخرى'],
 ];
 
-const PK = [
-  ['Signature', 'Static digital invitation', 'دعوة رقمية ثابتة'],
-  ['Animated', 'Invitation with subtle motion', 'دعوة بحركة هادئة'],
-  ['Suite', 'Invitation plus companion pieces', 'دعوة مع قطع مكمّلة'],
-];
-
-/* ---------- Package prices (set by the admin, stored in package_prices) ---------- */
-let PKP = {}; // { Signature: { price: 120, currency: 'JOD' }, ... }; price null = not shown
+/* ---------- Packages (managed by the admin in the `packages` table; built-in fallback) ---------- */
+const PK_BUILTIN = [
+  { en: 'Signature', ar: 'سيغنتشر', dEn: 'Static digital invitation', dAr: 'دعوة رقمية ثابتة' },
+  { en: 'Animated', ar: 'متحرّكة', dEn: 'Invitation with subtle motion', dAr: 'دعوة بحركة هادئة' },
+  { en: 'Suite', ar: 'سويت', dEn: 'Invitation plus companion pieces', dAr: 'دعوة مع قطع مكمّلة' },
+].map((p, i) => ({ id: '', price: null, currency: 'JOD', active: true, sort: i + 1, ...p }));
+let PK = PK_BUILTIN.map((p) => ({ ...p })); // packages shown on the website (active only)
+let PKP = {}; // { [name_en]: { price, currency } } — includes hidden packages (used by the admin)
 let PKLOADED = false;
 const fmtPrice = (n) => (Number(n) % 1 ? Number(n).toFixed(2) : String(Number(n)));
+const pkName = (p) => L(p.en, p.ar || p.en);
+const pkDesc = (p) => L(p.dEn, p.dAr || p.dEn);
 /** "From 120 JOD" for a package, or '' when no price is set. */
 const pkPrice = (name) => {
   const p = PKP[name];
   return p && p.price != null ? L('From ', 'يبدأ من ') + fmtPrice(p.price) + ' ' + (p.currency || 'JOD') : '';
 };
+const fromPk = (x) => ({
+  id: x.id, en: x.name_en, ar: x.name_ar || '', dEn: x.desc_en || '', dAr: x.desc_ar || '',
+  price: x.price == null ? null : Number(x.price), currency: x.currency || 'JOD', active: x.active !== false, sort: x.sort_order || 0,
+});
+/** Replace the package lists from rows (all rows for the admin, active rows for visitors). */
+function setPackages(rows) {
+  const sorted = rows.slice().sort((a, b) => a.sort - b.sort);
+  PK = sorted.filter((p) => p.active);
+  PKP = {};
+  sorted.forEach((p) => (PKP[p.en] = { price: p.price, currency: p.currency }));
+}
 async function loadPackages(rerender = true) {
   if (!CONFIG.SB) return;
   try {
-    const r = await fetch(CONFIG.SB + '/rest/v1/package_prices?select=package,price,currency', { headers: { apikey: CONFIG.SB_KEY } });
-    if (!r.ok) return;
-    const d = await r.json();
-    if (!Array.isArray(d)) return;
-    PKP = {};
-    d.forEach((x) => (PKP[x.package] = { price: x.price == null ? null : Number(x.price), currency: x.currency || 'JOD' }));
+    const h = { headers: { apikey: CONFIG.SB_KEY } };
+    const r = await fetch(CONFIG.SB + '/rest/v1/packages?select=*&order=sort_order.asc,created_at.asc', h);
+    if (r.ok) {
+      const d = await r.json();
+      if (Array.isArray(d) && d.length) setPackages(d.map(fromPk));
+    } else {
+      // Migration 008 not run yet: keep the built-in list and read prices from 007.
+      const r2 = await fetch(CONFIG.SB + '/rest/v1/package_prices?select=package,price,currency', h);
+      const d = r2.ok ? await r2.json() : [];
+      if (Array.isArray(d)) setPackages(PK_BUILTIN.map((p) => {
+        const x = d.find((y) => y.package === p.en);
+        return x ? { ...p, price: x.price == null ? null : Number(x.price), currency: x.currency || 'JOD' } : { ...p };
+      }));
+    }
     PKLOADED = true;
     const k = (location.hash.slice(1) || 'home').split('-')[0];
-    if (rerender && ['how', 'order', 'admin'].includes(k)) go();
+    if (rerender && ['home', 'how', 'order', 'admin'].includes(k)) go();
   } catch (e) {}
+}
+/** Order form: pick a package by its position in PK (names are admin-entered, so never inlined into JS). */
+function pickPkg(i) {
+  if (PK[i]) W.pkg = PK[i].en;
+}
+
+/* ---------- Contact details (managed by the admin in `site_contact`) ---------- */
+let CONTACT = { email: '', whatsapp: CONFIG.WHATSAPP || '', phone: '', instagram: '', location_en: '', location_ar: '', hours_en: '', hours_ar: '' };
+let CONTACT_LOADED = false;
+async function loadContact(rerender = true) {
+  if (!CONFIG.SB) return;
+  try {
+    const r = await fetch(CONFIG.SB + '/rest/v1/site_contact?select=*&id=eq.1', { headers: { apikey: CONFIG.SB_KEY } });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (Array.isArray(d) && d[0]) CONTACT = { ...CONTACT, ...d[0] };
+    CONTACT_LOADED = true;
+    if (rerender) go();
+  } catch (e) {}
+}
+/** Validated contact links: [{ k, label, value, href, ico }] — only the fields that are set. */
+function contactLinks() {
+  const c = CONTACT;
+  const out = [];
+  const digits = (s) => String(s || '').replace(/[^0-9]/g, '');
+  if (/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(c.email || '')) out.push({ k: 'email', label: L('Email', 'البريد الإلكتروني'), value: c.email, href: 'mailto:' + c.email, ico: 'mail' });
+  if (digits(c.whatsapp).length >= 8) out.push({ k: 'wa', label: L('WhatsApp', 'واتساب'), value: c.whatsapp, href: 'https://wa.me/' + digits(c.whatsapp), ico: 'message' });
+  if (digits(c.phone).length >= 6) out.push({ k: 'phone', label: L('Phone', 'الهاتف'), value: c.phone, href: 'tel:' + (String(c.phone).startsWith('+') ? '+' : '') + digits(c.phone), ico: 'phone' });
+  if (/^[A-Za-z0-9._]{1,30}$/.test(c.instagram || '')) out.push({ k: 'ig', label: L('Instagram', 'إنستغرام'), value: '@' + c.instagram, href: 'https://instagram.com/' + c.instagram, ico: 'camera' });
+  return out;
+}
+/** FAQ & Contact page: contact list, or the pre-launch note when nothing is set. */
+function contactBlock() {
+  const links = contactLinks();
+  const loc = L(CONTACT.location_en, CONTACT.location_ar || CONTACT.location_en);
+  const hours = L(CONTACT.hours_en, CONTACT.hours_ar || CONTACT.hours_en);
+  if (!links.length && !loc) return `<p>${L('Contact details to be added before launch.', 'سيتم إضافة بيانات التواصل قبل الإطلاق.')}</p>`;
+  return `
+    <div class="contact-list">
+      ${hours ? `<p class="body-sm">${esc(hours)}</p>` : ''}
+      ${links.map((c) => `
+        <a class="contact-row" href="${esc(c.href)}"${/^https?:/.test(c.href) ? ' target="_blank" rel="noopener noreferrer"' : ''}>
+          <span class="ci">${ico(c.ico)}</span><span><small>${esc(c.label)}</small><b dir="ltr">${esc(c.value)}</b></span>
+        </a>`).join('')}
+      ${loc ? `<div class="contact-row"><span class="ci">${ico('map-pin')}</span><span><small>${L('Location', 'الموقع')}</small><b>${esc(loc)}</b></span></div>` : ''}
+    </div>`;
 }
 
 const NAV = [
@@ -590,7 +657,7 @@ const P = {
             'نحوّل قماش فستانك وتطريزه وقصّته إلى دعوة تشبهك تمامًا — بالعربية أو الإنجليزية أو بكلتيهما.'
           )}</p>
           <div class="btn-row">${CTA()} <a class="btn secondary" href="#portfolio">${L('View portfolio', 'شاهد المعرض')}</a></div>
-          <div class="offer">${PK.map((p) => esc(p[0])).join('<i></i>')}</div>
+          <div class="offer">${PK.map((p) => esc(pkName(p))).join('<i></i>')}</div>
         </div>
         <div class="hero-art" aria-hidden="true">
           <img class="ornament" src="${ICON}ornament.svg" alt="">
@@ -705,7 +772,7 @@ const P = {
             'يتم تأكيد السعر وعدد التعديلات ومدة التسليم لكل طلب بعد المراجعة.'), false, 'h1')}
         ${steps()}
         <div class="grid-3" style="width:100%">
-          ${PK.map((p) => `<div class="card pad"><div class="eyebrow">${L('Package', 'الباقة')}</div><h3 class="h-md" style="margin:8px 0">${esc(p[0])}</h3><p class="body-sm">${L(p[1], p[2])}</p>${pkPrice(p[0]) ? `<p class="pk-price">${esc(pkPrice(p[0]))}</p>` : ''}</div>`).join('')}
+          ${PK.map((p) => `<div class="card pad"><div class="eyebrow">${L('Package', 'الباقة')}</div><h3 class="h-md" style="margin:8px 0">${esc(pkName(p))}</h3><p class="body-sm">${esc(pkDesc(p))}</p>${pkPrice(p.en) ? `<p class="pk-price">${esc(pkPrice(p.en))}</p>` : ''}</div>`).join('')}
         </div>
         ${pricingNote()}
         ${CTA()}
@@ -732,7 +799,7 @@ const P = {
         <h2 class="h-md" style="margin-top:var(--s8)">${L('Policies', 'السياسات')}</h2>
         <p>${L('Privacy policy, terms, and refund policy: final text pending approval by the business.', 'سياسة الخصوصية والشروط والاسترداد: النص النهائي بانتظار اعتماد الإدارة.')}</p>
         <h2 class="h-md" style="margin-top:var(--s4)">${L('Contact', 'تواصل')}</h2>
-        <p>${L('Contact details to be added before launch.', 'سيتم إضافة بيانات التواصل قبل الإطلاق.')}</p>
+        ${contactBlock()}
       </div>
     </section>`,
 
@@ -929,7 +996,7 @@ function wizardStep1() {
     </div>
     <div class="group" role="radiogroup" aria-label="${L('Preferred package', 'الباقة المفضلة')}">
       <div class="group-head"><div class="group-label">${L('Preferred package', 'الباقة المفضلة')}</div><span class="caption">${L('Pricing is confirmed by AURELLE after review.', 'يؤكد السعر بعد المراجعة.')}</span></div>
-      <div class="opts">${PK.map((p) => optRow('pkg', W.pkg === p[0], `W.pkg='${p[0]}'`, esc(p[0]), L(p[1], p[2]) + (pkPrice(p[0]) ? ' · ' + esc(pkPrice(p[0])) : ''))).join('')}</div>
+      <div class="opts">${PK.map((p, i) => optRow('pkg', W.pkg === p.en, `pickPkg(${i})`, esc(pkName(p)), esc(pkDesc(p)) + (pkPrice(p.en) ? ' · ' + esc(pkPrice(p.en)) : ''))).join('')}</div>
       ${errMsg('pkg')}
     </div>`;
 }
@@ -1396,6 +1463,7 @@ const adminShell = (inner, signedIn = true) => `
       <a href="#admin"${ADMIN_TAB === 'requests' ? ' aria-current="page"' : ''}>Requests</a>
       <a href="#admin-portfolio"${ADMIN_TAB === 'portfolio' ? ' aria-current="page"' : ''}>Portfolio</a>
       <a href="#admin-packages"${ADMIN_TAB === 'packages' ? ' aria-current="page"' : ''}>Packages</a>
+      <a href="#admin-contact"${ADMIN_TAB === 'contact' ? ' aria-current="page"' : ''}>Contact</a>
     </nav>` : ''}
     ${signedIn ? `<button class="btn ghost" onclick="alogout()">${ico('log-out')} Sign out</button>` : '<a class="btn ghost" href="#home">Back to site</a>'}
   </div></div>
@@ -1416,6 +1484,10 @@ function admin(id) {
     ADMIN_TAB = 'packages';
     return adminShell(packagesAdmin());
   }
+  if (id === 'contact') {
+    ADMIN_TAB = 'contact';
+    return adminShell(contactAdmin());
+  }
   ADMIN_TAB = 'requests';
   const all = Svc.all();
   if (id) {
@@ -1425,51 +1497,197 @@ function admin(id) {
   return adminShell(adminList(all));
 }
 
-/* ---------- Admin: package prices ---------- */
-let PKMSG = {};
-function packagesAdmin() {
-  if (CONFIG.SB && !PKLOADED) loadPackages();
+/* ---------- Admin: packages (add / rename / describe / price / hide / delete) ---------- */
+let PK_ALL = []; // admin: every package, including hidden ones
+let PKA_LOADED = false;
+let PKA_ERR = '';
+let PKMSG = {}; // { [id or 'new']: { ok, t } }
+let PK_NEW = false;
+async function loadAdminPackages() {
+  try {
+    const d = await sbf('/rest/v1/packages?select=*&order=sort_order.asc,created_at.asc');
+    PK_ALL = d.map(fromPk);
+    setPackages(PK_ALL);
+    PKA_ERR = '';
+  } catch (e) {
+    if (e.message === 'auth') return;
+    PK_ALL = [];
+    PKA_ERR = /packages|PGRST205|42P01/.test(e.message)
+      ? 'The packages table does not exist yet — run supabase/migrations/008_packages_and_contact.sql in Supabase first.'
+      : 'Could not load packages (' + String(e.message).slice(0, 160) + ').';
+  }
+  PKA_LOADED = true;
+  go();
+}
+
+function pkCard(p, key) {
+  const isNew = key === 'new';
+  const m = PKMSG[key];
+  const f = (id, label, input) => `<div class="field"><label for="pk-${key}-${id}">${label}</label>${input}</div>`;
+  const v = (x) => esc(x == null ? '' : x);
   return `
-      <div class="admin-head"><h1>Packages</h1></div>
-      <p class="body-sm">Set the starting price for each package. It is shown on the website (How it works and the order form) as “From …”. Leave it empty to hide the price.</p>
+    <section class="card pad pk-card${p.active ? '' : ' pk-hidden'}">
+      <div class="pk-top"><div class="eyebrow">${isNew ? 'New package' : 'Package'}</div>${!isNew && !p.active ? '<span class="pk-tag">Hidden</span>' : ''}</div>
+      ${f('en', 'Name (English) *', `<input id="pk-${key}-en" maxlength="60" value="${v(p.en)}" placeholder="e.g. Signature">`)}
+      ${f('ar', 'Name (Arabic)', `<input id="pk-${key}-ar" maxlength="60" dir="rtl" value="${v(p.ar)}" placeholder="مثال: سيغنتشر">`)}
+      ${f('den', 'Description (English)', `<textarea id="pk-${key}-den" maxlength="300" rows="2">${v(p.dEn)}</textarea>`)}
+      ${f('dar', 'Description (Arabic)', `<textarea id="pk-${key}-dar" maxlength="300" rows="2" dir="rtl">${v(p.dAr)}</textarea>`)}
+      <div class="pk-row">
+        ${f('price', `Starting price (${v(p.currency || 'JOD')})`, `<input id="pk-${key}-price" type="number" min="0" step="0.01" inputmode="decimal" value="${p.price == null ? '' : v(fmtPrice(p.price))}" placeholder="Not shown">`)}
+        ${f('sort', 'Order', `<input id="pk-${key}-sort" type="number" step="1" value="${v(p.sort)}">`)}
+      </div>
+      <label class="pk-check"><input id="pk-${key}-active" type="checkbox"${p.active ? ' checked' : ''}> Show on the website</label>
+      <div class="pk-actions">
+        <button class="btn" onclick="pkSave('${key}')">${isNew ? 'Add package' : 'Save'}</button>
+        ${isNew ? '<button class="btn ghost" onclick="pkCancel()">Cancel</button>' : `<button class="btn ghost" onclick="pkDelete('${key}')">${ico('x')} Delete</button>`}
+      </div>
+      ${m ? `<p class="caption ${m.ok ? 'ok-text' : 'err-text'}" role="status">${esc(m.t)}</p>` : ''}
+    </section>`;
+}
+
+function packagesAdmin() {
+  if (CONFIG.SB && !PKA_LOADED) {
+    loadAdminPackages();
+    return '<p class="lead" role="status">Loading packages…</p>';
+  }
+  if (!CONFIG.SB && !PK_ALL.length) PK_ALL = PK_BUILTIN.map((p, i) => ({ ...p, id: 'demo-' + i }));
+  const nextSort = PK_ALL.reduce((m, p) => Math.max(m, p.sort || 0), 0) + 1;
+  return `
+      <div class="admin-head"><h1>Packages</h1>${PKA_ERR ? '' : `<button class="btn" onclick="pkAdd()">${ico('plus')} Add package</button>`}</div>
+      <p class="body-sm">Packages appear on How it works and in the order form. Prices show as “From …” — leave the price empty to hide it.
+        Renaming or deleting a package does not change existing requests; they keep the package name they were sent with.</p>
+      ${PKA_ERR ? `<div class="alert error">${ico('alert-circle')}<span>${esc(PKA_ERR)}</span></div>` : ''}
       <div class="pf-grid">
-        ${PK.map((p, i) => {
-          const cur = (PKP[p[0]] && PKP[p[0]].currency) || 'JOD';
-          const v = PKP[p[0]] && PKP[p[0]].price != null ? fmtPrice(PKP[p[0]].price) : '';
-          const m = PKMSG[p[0]];
-          return `
-          <section class="card pad pk-card">
-            <div class="eyebrow">Package</div>
-            <h2 class="h-md">${esc(p[0])}</h2>
-            <p class="body-sm">${esc(p[1])}</p>
-            <div class="field">
-              <label for="pkp-${i}">Starting price (${esc(cur)})</label>
-              <input id="pkp-${i}" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(v)}" placeholder="Not shown">
-            </div>
-            <button class="btn" onclick="pkSave(${i})">Save price</button>
-            ${m ? `<p class="caption ${m.ok ? 'ok-text' : 'err-text'}" role="status">${esc(m.t)}</p>` : ''}
-          </section>`;
-        }).join('')}
+        ${PK_NEW ? pkCard({ en: '', ar: '', dEn: '', dAr: '', price: null, currency: 'JOD', active: true, sort: nextSort }, 'new') : ''}
+        ${PK_ALL.map((p) => pkCard(p, p.id)).join('')}
       </div>`;
 }
 
-async function pkSave(i) {
-  const name = PK[i][0];
-  const raw = String(document.getElementById('pkp-' + i).value || '').trim();
-  if (raw !== '' && !/^\d+(\.\d{1,2})?$/.test(raw)) {
-    PKMSG[name] = { ok: false, t: 'Price must be a number with at most 2 decimals.' };
-    return go();
-  }
+function pkAdd() {
+  PK_NEW = true;
+  go();
+  setTimeout(() => document.getElementById('pk-new-en')?.focus(), 0);
+}
+function pkCancel() {
+  PK_NEW = false;
+  delete PKMSG.new;
+  go();
+}
+
+async function pkSave(key) {
+  const val = (id) => String(document.getElementById(`pk-${key}-${id}`)?.value || '').trim();
+  const en = val('en'), ar = val('ar'), dEn = val('den'), dAr = val('dar'), raw = val('price'), sortRaw = val('sort');
+  const active = !!document.getElementById(`pk-${key}-active`)?.checked;
+  const fail = (t) => {
+    PKMSG[key] = { ok: false, t };
+    go();
+  };
+  if (!en) return fail('English name is required.');
+  if (PK_ALL.some((p) => p.id !== key && p.en.trim().toLowerCase() === en.toLowerCase())) return fail('Another package already uses this name.');
+  if (raw !== '' && !/^\d+(\.\d{1,2})?$/.test(raw)) return fail('Price must be a number with at most 2 decimals.');
+  if (sortRaw !== '' && !/^-?\d{1,6}$/.test(sortRaw)) return fail('Order must be a whole number.');
+  const body = { name_en: en, name_ar: ar, desc_en: dEn, desc_ar: dAr, price: raw === '' ? null : Number(raw), active, sort_order: sortRaw === '' ? 0 : Number(sortRaw) };
+  const old = PK_ALL.find((p) => p.id === key);
   try {
-    const d = await sbf('/rest/v1/package_prices?package=eq.' + encodeURIComponent(name), {
-      method: 'PATCH', body: JSON.stringify({ price: raw === '' ? null : Number(raw) }), headers: { Prefer: 'return=representation' },
-    });
-    if (!Array.isArray(d) || !d.length) throw new Error('not saved (no permission or missing row — run migration 007)');
-    PKP[name] = { price: d[0].price == null ? null : Number(d[0].price), currency: d[0].currency || 'JOD' };
-    PKMSG[name] = { ok: true, t: raw === '' ? 'Saved — price hidden on the website.' : 'Saved ✓' };
+    let row;
+    if (!CONFIG.SB) {
+      row = fromPk({ ...body, id: key === 'new' ? 'demo-' + Date.now() : key, currency: 'JOD' });
+    } else {
+      const d = await sbf(key === 'new' ? '/rest/v1/packages' : '/rest/v1/packages?id=eq.' + encodeURIComponent(key), {
+        method: key === 'new' ? 'POST' : 'PATCH', body: JSON.stringify(body), headers: { Prefer: 'return=representation' },
+      });
+      if (!Array.isArray(d) || !d.length) throw new Error('not saved (no permission?)');
+      row = fromPk(d[0]);
+    }
+    PK_ALL = key === 'new' ? [...PK_ALL, row] : PK_ALL.map((p) => (p.id === key ? row : p));
+    PK_ALL.sort((a, b) => a.sort - b.sort);
+    setPackages(PK_ALL);
+    if (key === 'new') {
+      PK_NEW = false;
+      delete PKMSG.new;
+    }
+    PKMSG[row.id] = {
+      ok: true,
+      t: key === 'new' ? 'Package added ✓' : old && old.en !== row.en ? `Saved ✓ — renamed from “${old.en}”. Existing requests keep the old name.` : 'Saved ✓',
+    };
   } catch (e) {
     if (e.message === 'auth') return;
-    PKMSG[name] = { ok: false, t: 'Not saved: ' + (/package_prices|PGRST205|42P01/.test(e.message) ? 'run supabase/migrations/007_package_prices.sql first.' : friendlyDbError(e.message)) };
+    return fail('Not saved: ' + (/duplicate|packages_name_en_key|23505/.test(e.message) ? 'another package already uses this name.' : friendlyDbError(e.message)));
+  }
+  go();
+}
+
+async function pkDelete(key) {
+  const p = PK_ALL.find((x) => x.id === key);
+  if (!p) return;
+  if (!confirm(`Delete the package “${p.en}”? It will disappear from the website and the order form.\nExisting requests keep the name “${p.en}”. This cannot be undone.\n\nTip: untick “Show on the website” to hide it instead.`)) return;
+  try {
+    if (CONFIG.SB) {
+      const d = await sbf('/rest/v1/packages?id=eq.' + encodeURIComponent(key), { method: 'DELETE', headers: { Prefer: 'return=representation' } });
+      if (!Array.isArray(d) || !d.length) throw new Error('not deleted (no permission?)');
+    }
+    PK_ALL = PK_ALL.filter((x) => x.id !== key);
+    setPackages(PK_ALL);
+    delete PKMSG[key];
+  } catch (e) {
+    if (e.message === 'auth') return;
+    PKMSG[key] = { ok: false, t: 'Not deleted: ' + friendlyDbError(e.message) };
+  }
+  go();
+}
+
+/* ---------- Admin: contact details ---------- */
+let CTMSG = null;
+const CT_FIELDS = [
+  ['email', 'Email', 'email', 'hello@aurelle.example', 'ltr', 'Shown as an email link.'],
+  ['whatsapp', 'WhatsApp number', 'tel', '+9627XXXXXXXX', 'ltr', 'With country code. Opens a WhatsApp chat.'],
+  ['phone', 'Phone', 'tel', '+9627XXXXXXXX', 'ltr', 'Optional. Opens the phone dialer.'],
+  ['instagram', 'Instagram handle', 'text', 'aurelle.atelier', 'ltr', 'Without @ — letters, numbers, dots and underscores.'],
+  ['location_en', 'Location (English)', 'text', 'Amman, Jordan', 'ltr', ''],
+  ['location_ar', 'Location (Arabic)', 'text', 'عمّان، الأردن', 'rtl', ''],
+  ['hours_en', 'Reply time / hours (English)', 'text', 'We reply within one working day.', 'ltr', ''],
+  ['hours_ar', 'Reply time / hours (Arabic)', 'text', 'نرد خلال يوم عمل واحد.', 'rtl', ''],
+];
+function contactAdmin() {
+  if (CONFIG.SB && !CONTACT_LOADED) {
+    loadContact();
+    return '<p class="lead" role="status">Loading contact details…</p>';
+  }
+  return `
+      <div class="admin-head"><h1>Contact details</h1></div>
+      <p class="body-sm">Shown on the FAQ &amp; Contact page and in the website footer. Leave a field empty to hide it.</p>
+      <section class="card pad ct-card">
+        <div class="ct-grid">
+          ${CT_FIELDS.map((f) => `<div class="field"><label for="ct-${f[0]}">${f[1]}</label><input id="ct-${f[0]}" type="${f[2]}" dir="${f[4]}" maxlength="${f[0].startsWith('hours') ? 160 : 120}" value="${esc(CONTACT[f[0]] || '')}" placeholder="${esc(f[3])}">${f[5] ? `<span class="caption">${f[5]}</span>` : ''}</div>`).join('')}
+        </div>
+        <div class="pk-actions"><button class="btn" onclick="ctSave()">Save contact details</button></div>
+        ${CTMSG ? `<p class="caption ${CTMSG.ok ? 'ok-text' : 'err-text'}" role="status">${esc(CTMSG.t)}</p>` : ''}
+      </section>`;
+}
+async function ctSave() {
+  const v = {};
+  CT_FIELDS.forEach((f) => (v[f[0]] = String(document.getElementById('ct-' + f[0])?.value || '').trim()));
+  v.whatsapp = v.whatsapp.replace(/[\s\-()]/g, '');
+  v.phone = v.phone.replace(/[\s\-()]/g, '');
+  v.instagram = v.instagram.replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/$/, '');
+  const fail = (t) => {
+    CTMSG = { ok: false, t };
+    go();
+  };
+  if (v.email && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(v.email)) return fail('Email address is not valid.');
+  if (v.whatsapp && !/^\+?\d{8,15}$/.test(v.whatsapp)) return fail('WhatsApp must be digits with the country code, e.g. +962791234567.');
+  if (v.phone && !/^\+?\d{6,15}$/.test(v.phone)) return fail('Phone must be digits, optionally starting with +.');
+  if (v.instagram && !/^[A-Za-z0-9._]{1,30}$/.test(v.instagram)) return fail('Instagram handle can only contain letters, numbers, dots and underscores.');
+  try {
+    if (CONFIG.SB) {
+      const d = await sbf('/rest/v1/site_contact?id=eq.1', { method: 'PATCH', body: JSON.stringify(v), headers: { Prefer: 'return=representation' } });
+      if (!Array.isArray(d) || !d.length) throw new Error('not saved (no permission or missing row)');
+      CONTACT = { ...CONTACT, ...d[0] };
+    } else CONTACT = { ...CONTACT, ...v };
+    CTMSG = { ok: true, t: 'Saved ✓ — the website now shows these details.' };
+  } catch (e) {
+    if (e.message === 'auth') return;
+    CTMSG = { ok: false, t: 'Not saved: ' + (/site_contact|PGRST205|42P01/.test(e.message) ? 'run supabase/migrations/008_packages_and_contact.sql first.' : friendlyDbError(e.message)) };
   }
   go();
 }
@@ -1927,7 +2145,8 @@ function renderChrome(page) {
   $('#links').innerHTML = links;
   $('#mm').innerHTML = links + `<a class="cta" href="#order">${L('Custom order', 'اطلب تصميمك')}</a>`;
 
-  const col = (title, items) => `<div class="col"><div class="eyebrow">${title}</div>${items.map((i) => `<a href="${i[0]}">${i[1]}</a>`).join('')}</div>`;
+  const col = (title, items) => `<div class="col"><div class="eyebrow">${title}</div>${items
+    .map((i) => `<a href="${esc(i[0])}"${/^https?:/.test(i[0]) ? ' target="_blank" rel="noopener noreferrer"' : ''}>${esc(i[1])}</a>`).join('')}</div>`;
   $('#foot').innerHTML = `
     <div class="inner">
       <div class="top">
@@ -1937,13 +2156,16 @@ function renderChrome(page) {
         <div class="cols">
           ${col(L('Explore', 'استكشف'), [['#portfolio', L('Portfolio', 'المعرض')], ['#how', L('How it works', 'كيف نعمل')], ['#order', L('Custom order', 'اطلب تصميمك')], ['#track', L('Track order', 'تتبّع طلبك')]])}
           ${col(L('Atelier', 'الأتيليه'), [['#about', L('About', 'عنّا')], ['#info', L('FAQ', 'الأسئلة الشائعة')], ['#info', L('Policies', 'السياسات')]])}
-          ${col(L('Contact', 'تواصل'), [['#info', L('Contact details', 'بيانات التواصل')]])}
+          ${(() => {
+            const cl = contactLinks();
+            return col(L('Contact', 'تواصل'), cl.length ? cl.map((c) => [c.href, c.label, c.k]) : [['#info', L('Contact details', 'بيانات التواصل')]]);
+          })()}
         </div>
       </div>
       <hr>
       <div class="bottom">
         <span>© ${new Date().getFullYear()} AURELLE Atelier. ${L('All rights reserved.', 'جميع الحقوق محفوظة.')}</span>
-        <span><a href="#info">${L('Privacy · Terms', 'الخصوصية · الشروط')}</a> · <a href="#admin">Admin${CONFIG.SB ? '' : ' (demo)'}</a></span>
+        <span><a href="#admin">Admin${CONFIG.SB ? '' : ' (demo)'}</a></span>
       </div>
     </div>`;
 }
@@ -2033,3 +2255,4 @@ addEventListener('hashchange', () => {
 go();
 loadPortfolio();
 loadPackages();
+loadContact();
