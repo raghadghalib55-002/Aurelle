@@ -204,6 +204,7 @@ p { margin: 0; }
 .work { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s12); align-items: center; padding-block: var(--s12) var(--s20); }
 .work .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
 .work .pair img { aspect-ratio: 4 / 5; object-fit: cover; border-radius: var(--r-sm); width: 100%; }
+.work .pair img.dress { object-position: center 22%; }
 .work .copy { display: flex; flex-direction: column; gap: var(--s6); }
 
 /* ---------- Cards / forms ---------- */

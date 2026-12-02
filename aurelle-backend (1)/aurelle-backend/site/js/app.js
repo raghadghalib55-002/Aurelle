@@ -683,7 +683,7 @@ const P = {
       <p style="padding-top:var(--s8)"><a class="btn ghost" href="#portfolio">${ico('arrow-left', 'flip')} ${L('Portfolio', 'المعرض')}</a></p>
       <section class="work">
         <div class="pair"${w.dress ? '' : ' style="grid-template-columns:1fr"'}>
-          ${w.dress ? `<img src="${esc(w.dress)}" alt="${L('Inspiration dress', 'فستان الإلهام')}">` : ''}
+          ${w.dress ? `<img class="dress" src="${esc(w.dress)}" alt="${L('Inspiration dress', 'فستان الإلهام')}">` : ''}
           <img src="${esc(w.inv)}" alt="${L('Invitation', 'الدعوة')}">
         </div>
         <div class="copy">
