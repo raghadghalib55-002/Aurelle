@@ -796,9 +796,7 @@ const P = {
       <div class="prose w">
         ${secHead(L('FAQ & Contact', 'الأسئلة والتواصل'), L('Questions, answered', 'إجابات أسئلتك'), '', true, 'h1')}
         <div>${FAQ.map((f) => `<details><summary>${L(f[0][0], f[0][1])}</summary><p>${L(f[1][0], f[1][1])}</p></details>`).join('')}</div>
-        <h2 class="h-md" style="margin-top:var(--s8)">${L('Policies', 'السياسات')}</h2>
-        <p>${L('Privacy policy, terms, and refund policy: final text pending approval by the business.', 'سياسة الخصوصية والشروط والاسترداد: النص النهائي بانتظار اعتماد الإدارة.')}</p>
-        <h2 class="h-md" style="margin-top:var(--s4)">${L('Contact', 'تواصل')}</h2>
+        <h2 class="h-md" style="margin-top:var(--s8)">${L('Contact', 'تواصل')}</h2>
         ${contactBlock()}
       </div>
     </section>`,
@@ -2155,7 +2153,7 @@ function renderChrome(page) {
         </div>
         <div class="cols">
           ${col(L('Explore', 'استكشف'), [['#portfolio', L('Portfolio', 'المعرض')], ['#how', L('How it works', 'كيف نعمل')], ['#order', L('Custom order', 'اطلب تصميمك')], ['#track', L('Track order', 'تتبّع طلبك')]])}
-          ${col(L('Atelier', 'الأتيليه'), [['#about', L('About', 'عنّا')], ['#info', L('FAQ', 'الأسئلة الشائعة')], ['#info', L('Policies', 'السياسات')]])}
+          ${col(L('Atelier', 'الأتيليه'), [['#about', L('About', 'عنّا')], ['#info', L('FAQ', 'الأسئلة الشائعة')]])}
           ${(() => {
             const cl = contactLinks();
             return col(L('Contact', 'تواصل'), cl.length ? cl.map((c) => [c.href, c.label, c.k]) : [['#info', L('Contact details', 'بيانات التواصل')]]);
