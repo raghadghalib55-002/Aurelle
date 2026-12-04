@@ -4,36 +4,37 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>AURELLE — The Art of Elegant Invitations</title>
-
+    <meta name="description" content="Bespoke digital invitations designed from the fabric, embroidery and silhouette of your dress.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
-      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;1,300&family=Amiri:wght@400;700&family=Tajawal:wght@200;300;400&family=Jost:wght@200;300;400&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300&family=Jost:wght@300;400;500&family=Amiri:wght@400;700&family=Tajawal:wght@400;500&display=swap"
       rel="stylesheet">
     <link rel="stylesheet" href="css/style.css">
   </head>
 
   <body>
-    <!-- Demo banner (hidden when a backend is configured) -->
-    <div class="demo" id="demo"></div>
+    <a class="sr-only" href="#app">Skip to content</a>
 
-    <!-- Top navigation -->
-    <nav>
-      <div class="w">
-        <a class="logo" href="#home">AURELLE</a>
-        <div class="links" id="links"></div>
-        <div><button class="o s" onclick="tg()" id="lg"></button></div>
+    <!-- Site header (links rendered by js/app.js) -->
+    <header class="site-header" id="hdr">
+      <div class="bar">
+        <a class="logo" href="#home" aria-label="AURELLE — home"><img class="logo-img" src="images/logo-header.png" alt="AURELLE" width="670" height="349"></a>
+        <nav class="nav-links" id="links" aria-label="Main"></nav>
+        <div class="nav-actions">
+          <button class="lang-toggle" onclick="tg()" id="lg"><img src="images/icons/globe.svg" alt=""><span id="lgt"></span></button>
+          <a class="btn" href="#order" id="cta"></a>
+        </div>
       </div>
-    </nav>
-
-    <!-- Mobile menu -->
-    <div class="mm" id="mm"></div>
+      <nav class="mobile-nav" id="mm" aria-label="Main (mobile)"></nav>
+    </header>
 
     <!-- Page content is rendered here by js/app.js -->
-    <main id="app"></main>
+    <main id="app" tabindex="-1"></main>
 
-    <footer>
-      <div class="w" id="foot"></div>
-    </footer>
+    <footer class="site-footer" id="foot"></footer>
 
     <script src="js/app.js"></script>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer onload="go()"></script>
   </body>
 </html>
