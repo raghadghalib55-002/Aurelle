@@ -52,7 +52,19 @@ Deno.serve(async (req) => {
   // ---- 1. Cheap validation ----
   const s = (k: string, max = 300) => String(b[k] ?? '').trim().slice(0, max);
   const errs: string[] = [];
-  const occ = Number(b.occ); if (!Number.isInteger(occ) || occ < 0 || occ > 4) errs.push('occ');
+  // Occasion by name, checked against the admin-managed list (010_occasions.sql);
+  // older front ends send an index into the built-in list.
+  let occasion = '';
+  const wanted = s('occasion', 60).toLowerCase();
+  if (wanted) {
+    const { data: occRows, error: occErr } = await sb.from('occasions').select('name_en').eq('active', true);
+    const names: string[] = !occErr && occRows && occRows.length ? occRows.map((x: { name_en: string }) => x.name_en) : OCC;
+    occasion = names.find(n => n.trim().toLowerCase() === wanted) ?? '';
+  } else {
+    const occ = Number(b.occ);
+    if (Number.isInteger(occ) && occ >= 0 && occ <= 4) occasion = OCC[occ];
+  }
+  if (!occasion) errs.push('occ');
   for (const k of ['pkg', 'names', 'venue', 'date', 'time', 'delivery', 'name', 'wa']) if (!s(k)) errs.push(k);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s('email'))) errs.push('email');
   // One day of slack for customers in time zones ahead of UTC.
@@ -111,7 +123,7 @@ Deno.serve(async (req) => {
       paths.push(path);
     }
     if (collided) continue;
-    const { error: dbErr } = await sb.from('requests').insert({ ref: candidate, occasion: OCC[occ], package: s('pkg'), preferences: s('prefs', 2000), names: s('names'),
+    const { error: dbErr } = await sb.from('requests').insert({ ref: candidate, occasion: occasion, package: s('pkg'), preferences: s('prefs', 2000), names: s('names'),
       event_date: s('date'), event_time: s('time', 20), venue: s('venue'), language: s('lang', 20), wording: s('wording', 3000),
       delivery_date: s('delivery'), customer_name: s('name'), email: s('email'), whatsapp: s('wa', 30), photos: paths, consent_at: new Date().toISOString() });
     if (dbErr) {
@@ -132,14 +144,14 @@ Deno.serve(async (req) => {
       const dashboard = `${allowedOrigin}/#admin-${encodeURIComponent(ref)}`;
       const html = `<div style="font-family:Georgia,serif;color:#49372C"><h2>New AURELLE request ${esc(ref)}</h2>
         <p><a href="${esc(dashboard)}">Open in the AURELLE admin dashboard</a></p>
-        <p><b>${esc(OCC[occ])}</b> · ${esc(s('pkg'))} · ${esc(s('lang', 20))}</p>
+        <p><b>${esc(occasion)}</b> · ${esc(s('pkg'))} · ${esc(s('lang', 20))}</p>
         <p><b>Names:</b> ${esc(s('names'))}<br><b>Event:</b> ${esc(s('date'))} ${esc(s('time', 20))} · ${esc(s('venue'))}<br><b>Wanted by:</b> ${esc(s('delivery'))}</p>
         <p><b>Preferences:</b> ${esc(s('prefs', 2000))}<br><b>Wording:</b> ${esc(s('wording', 3000))}</p>
         <p><b>Customer:</b> ${esc(s('name'))} · ${esc(s('email'))} · <a href="https://wa.me/${wa}">WhatsApp ${esc(s('wa', 30))}</a></p>
         <p>Dress photos (private links, expire in 1 hour — afterwards use the dashboard):<br>${(urls ?? []).map((u, i) => `<a href="${esc(u.signedUrl)}">Photo ${i + 1}</a>`).join(' · ')}</p></div>`;
       const r = await fetch('https://api.resend.com/emails', { method: 'POST',
         headers: { Authorization: `Bearer ${Deno.env.get('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: FROM, to: [ADMIN], reply_to: s('email'), subject: `New AURELLE request ${ref} — ${OCC[occ]}`, html }) });
+        body: JSON.stringify({ from: FROM, to: [ADMIN], reply_to: s('email'), subject: `New AURELLE request ${ref} — ${occasion}`, html }) });
       notified = r.ok;
     } catch { notified = false; }
   }

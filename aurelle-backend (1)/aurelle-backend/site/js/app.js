@@ -59,13 +59,50 @@ const STA = [
   'طلب تعديل', 'معتمد', 'تم التسليم', 'مرفوض', 'ملغى', 'معلّق',
 ];
 
-const OCC = [
+/* ---------- Occasions (managed by the admin in the `occasions` table; built-in fallback) ---------- */
+const OCC_BUILTIN = [
   ['Engagement', 'خطوبة'],
   ['Katb Kitab', 'كتب كتاب'],
   ['Wedding', 'زفاف'],
   ['Save the Date', 'احجز التاريخ'],
   ['Other', 'أخرى'],
-];
+].map(([en, ar], i) => ({ id: '', en, ar, active: true, sort: i + 1 }));
+let OCC = OCC_BUILTIN.slice(); // offered in the order form (active only)
+let OCC_ALL = OCC_BUILTIN.slice(); // every occasion, also hidden ones (labels for older items)
+let OCCDB = false; // true once the occasions table (010) is known to exist
+/** An occasion is identified by its English name. Older data used a number 0–4. */
+const occKey = (v) => (typeof v === 'number' ? (OCC_BUILTIN[v] || OCC_BUILTIN[4]).en : String(v || ''));
+const occFind = (k) => {
+  const x = occKey(k).trim().toLowerCase();
+  return OCC_ALL.find((o) => o.en.trim().toLowerCase() === x) || OCC_BUILTIN.find((o) => o.en.toLowerCase() === x);
+};
+/** Display name in the current language (plain text — escape before use in HTML). */
+const occLabel = (k) => {
+  const o = occFind(k);
+  return o ? L(o.en, o.ar || o.en) : occKey(k);
+};
+const occEn = (k) => (occFind(k) || { en: occKey(k) }).en;
+const fromOcc = (x) => ({ id: x.id, en: x.name_en, ar: x.name_ar || '', active: x.active !== false, sort: x.sort_order || 0 });
+function setOccasions(rows) {
+  OCC_ALL = rows.slice().sort((a, b) => a.sort - b.sort);
+  OCC = OCC_ALL.filter((o) => o.active);
+}
+async function loadOccasions(rerender = true) {
+  if (!CONFIG.SB) return;
+  try {
+    const r = await fetch(CONFIG.SB + '/rest/v1/occasions?select=*&order=sort_order.asc,created_at.asc', { headers: { apikey: CONFIG.SB_KEY } });
+    if (!r.ok) return; // migration 010 not run yet: keep the built-in list
+    const d = await r.json();
+    OCCDB = true;
+    if (Array.isArray(d) && d.length) setOccasions(d.map(fromOcc));
+    const k = (location.hash.slice(1) || 'home').split('-')[0];
+    if (rerender && ['home', 'portfolio', 'work', 'order', 'track', 'admin'].includes(k)) go();
+  } catch (e) {}
+}
+/** Order form: pick an occasion by its position in OCC (names are admin-entered, so never inlined into JS). */
+function pickOcc(i) {
+  if (OCC[i]) W.occ = OCC[i].en;
+}
 
 /* ---------- Packages (managed by the admin in the `packages` table; built-in fallback) ---------- */
 const PK_BUILTIN = [
@@ -207,7 +244,7 @@ const PATH = ['Submitted', 'Under Review', 'Awaiting Payment', 'In Design', 'Pre
 const WORKS_BUILTIN = [
   {
     id: 'pink',
-    occ: 2,
+    occ: 'Wedding',
     t: ['Sequin Bloom', 'وردة التطريز'],
     s: [
       'A beaded rose bodice in blush, coral and teal became the border of a wedding invitation — the same sequin texture, the same palette, set around calligraphy in deep plum.',
@@ -216,7 +253,7 @@ const WORKS_BUILTIN = [
   },
   {
     id: 'navy',
-    occ: 1,
+    occ: 'Katb Kitab',
     t: ['Midnight Sequins', 'ترتر منتصف الليل'],
     s: [
       'A navy corset gown with feathered sequin embroidery inspired a Katb Kitab invitation in silver monogram on midnight satin.',
@@ -225,7 +262,7 @@ const WORKS_BUILTIN = [
   },
   {
     id: 'ivory',
-    occ: 0,
+    occ: 'Engagement',
     t: ['Ivory Lace Border', 'حدود الدانتيل العاجي'],
     s: [
       'An ivory satin abaya trimmed with beaded floral lace was translated into a tonal engagement invitation with a gold calligraphic monogram.',
@@ -239,6 +276,7 @@ let WORKS = WORKS_BUILTIN.map((w) => ({ ...w, inv: IMG.inv[w.id], dress: IMG.dre
 let PORTF_ALL = []; // admin: every item, including hidden ones
 let PLOADED = false;
 let PE = null; // admin portfolio editor state
+let PE_OCC = []; // occasion names offered in the portfolio editor
 
 /** Public URL for a portfolio image path (bucket file or built-in site image). */
 const portfolioUrl = (path) =>
@@ -246,7 +284,7 @@ const portfolioUrl = (path) =>
     : CONFIG.SB + '/storage/v1/object/public/portfolio/' + path.split('/').map(encodeURIComponent).join('/');
 
 const fromRow = (x) => ({
-  uuid: x.id, id: x.slug, occ: x.occasion,
+  uuid: x.id, id: x.slug, occ: occKey(x.occasion),
   t: [x.title_en, x.title_ar || x.title_en], s: [x.story_en, x.story_ar || x.story_en],
   inv: portfolioUrl(x.invitation_path), dress: portfolioUrl(x.dress_path),
   invPath: x.invitation_path, dressPath: x.dress_path || '', published: x.published, sort: x.sort_order,
@@ -307,7 +345,8 @@ let ROWS = []; // admin rows loaded from Supabase
 let LOADED = false;
 let LOADERR = '';
 
-let filt = -1; // portfolio filter (-1 = all)
+let filt = ''; // portfolio filter: occasion name ('' = all)
+let PF_FILTERS = [''];
 let W = null; // order wizard data
 let step = 1; // wizard step 1..4
 let E = {}; // validation errors
@@ -322,7 +361,7 @@ const seed = [
     ref: 'AUR-2611-DEMO',
     status: 'Submitted',
     created: '2026-11-20',
-    occ: 2,
+    occ: 'Wedding',
     pkg: 'Signature',
     photos: [IMG.dress.pink],
     prefs: 'Keep the blush and teal florals; plum calligraphy.',
@@ -345,7 +384,7 @@ const seed = [
     ref: 'AUR-2611-SMPL',
     status: 'Awaiting Payment',
     created: '2026-11-18',
-    occ: 1,
+    occ: 'Katb Kitab',
     pkg: 'Signature',
     photos: [IMG.dress.navy],
     prefs: 'Silver on navy, minimal.',
@@ -371,7 +410,9 @@ const Svc = {
   all() {
     if (CONFIG.SB) return ROWS;
     try {
-      return JSON.parse(localStorage.getItem('aur_req')) || seed;
+      const a = JSON.parse(localStorage.getItem('aur_req')) || seed;
+      a.forEach((r) => (r.occ = occKey(r.occ)));
+      return a;
     } catch (e) {
       return seed;
     }
@@ -414,6 +455,8 @@ const Svc = {
       String(d.getMonth() + 1).padStart(2, '0') +
       '-' +
       Math.random().toString(36).slice(2, 6).toUpperCase();
+    r.occ = r.occasion || occKey(r.occ);
+    delete r.occasion;
     r.status = 'Submitted';
     r.created = d.toISOString().slice(0, 10);
     r.payments = [];
@@ -538,7 +581,7 @@ async function loadRows() {
       ref: x.ref,
       status: x.status,
       created: (x.created_at || '').slice(0, 10),
-      occ: Math.max(0, OCC.findIndex((o) => o[0] === x.occasion)),
+      occ: x.occasion || '',
       pkg: x.package || '',
       photos: (x.photos || []).map((p) => m[p]).filter(Boolean),
       prefs: x.preferences || '',
@@ -617,7 +660,7 @@ const card = (w) => `
   <a class="pcard" href="#work-${esc(w.id)}">
     <div class="art"><img src="${esc(w.inv)}" alt="${esc(L(w.t[0], w.t[1]))}" loading="lazy"></div>
     <div class="meta">
-      <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
+      <div class="eyebrow">${esc(occLabel(w.occ))}</div>
       <h3>${esc(L(w.t[0], w.t[1]))}</h3>
       <span class="more">${L('View the story', 'اقرأ القصة')} ${ico('arrow-right', 'flip')}</span>
     </div>
@@ -725,9 +768,14 @@ const P = {
     </section>`,
 
   portfolio: () => {
-    const used = OCC.map((o, i) => i).filter((i) => WORKS.some((w) => w.occ === i));
-    const filters = [[-1, ['All', 'الكل']], ...used.map((i) => [i, OCC[i]])];
-    const list = WORKS.filter((w) => filt < 0 || w.occ === filt);
+    const used = OCC_ALL.map((o) => o.en).filter((k) => WORKS.some((w) => occEn(w.occ) === k));
+    WORKS.forEach((w) => {
+      const k = occEn(w.occ);
+      if (k && !used.includes(k)) used.push(k);
+    });
+    PF_FILTERS = ['', ...used];
+    if (!PF_FILTERS.includes(filt)) filt = '';
+    const list = WORKS.filter((w) => !filt || occEn(w.occ) === filt);
     return `
     <section class="band">
       <div class="w stack">
@@ -735,7 +783,7 @@ const P = {
           L('Each piece begins with fabric, texture and silhouette — translated into paper, motion and type.',
             'كل قطعة تبدأ من القماش والملمس والقصّة — وتُترجم إلى ورق وحركة وخط.'), false, 'h1')}
         <div class="chips" role="group" aria-label="${L('Filter by occasion', 'تصفية حسب المناسبة')}">
-          ${filters.map(([v, o]) => `<button class="chip ${filt === v ? 'on' : ''}" aria-pressed="${filt === v}" onclick="filt=${v};go()">${L(o[0], o[1])}</button>`).join('')}
+          ${PF_FILTERS.map((v, i) => `<button class="chip ${filt === v ? 'on' : ''}" aria-pressed="${filt === v}" onclick="filt=PF_FILTERS[${i}];go()">${v ? esc(occLabel(v)) : L('All', 'الكل')}</button>`).join('')}
         </div>
         ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<p class="lead">${L('No invitations in this category yet.', 'لا توجد دعوات في هذه الفئة بعد.')}</p>`}
       </div>
@@ -754,7 +802,7 @@ const P = {
           <img src="${esc(w.inv)}" alt="${L('Invitation', 'الدعوة')}">
         </div>
         <div class="copy">
-          <div class="eyebrow">${L(OCC[w.occ][0], OCC[w.occ][1])}</div>
+          <div class="eyebrow">${esc(occLabel(w.occ))}</div>
           <h1 class="h-lg">${esc(L(w.t[0], w.t[1]))}</h1>
           <p class="lead">${esc(L(w.s[0], w.s[1]))}</p>
           <p class="caption">${L('Names and details on sample designs are placeholders.', 'الأسماء والتفاصيل في النماذج للعرض فقط.')}</p>
@@ -842,10 +890,9 @@ function trackPage() {
   } else if (t.row) {
     const r = t.row;
     const si = ST.indexOf(r.status);
-    const oi = OCC.findIndex((o) => o[0] === r.occasion);
     const label = si < 0 ? r.status : L(ST[si], STA[si]);
     const rows = [
-      [L('Occasion', 'المناسبة'), oi < 0 ? r.occasion : L(OCC[oi][0], OCC[oi][1])],
+      [L('Occasion', 'المناسبة'), occLabel(r.occasion)],
       [L('Package', 'الباقة'), r.package],
       [L('Submitted on', 'تاريخ الطلب'), r.created_on],
       [L('Event date', 'تاريخ المناسبة'), r.event_date],
@@ -909,7 +956,7 @@ async function track(ref) {
       TR = {
         ref,
         row: r && {
-          ref: r.ref, status: r.status, occasion: OCC[r.occ][0], package: r.pkg, created_on: r.created,
+          ref: r.ref, status: r.status, occasion: r.occ, package: r.pkg, created_on: r.created,
           event_date: r.date, deadline: r.deadline, price: r.price,
         },
       };
@@ -989,7 +1036,7 @@ function wizardStep1() {
     ${stepHead(L('The occasion', 'المناسبة'), L('What are we celebrating, and which package suits you?', 'ما المناسبة، وأي باقة تناسبك؟'))}
     <div class="group" role="radiogroup" aria-label="${L('Occasion', 'المناسبة')}">
       <div class="group-label">${L('Occasion', 'المناسبة')}</div>
-      <div class="opts">${OCC.map((o, i) => optRow('occ', W.occ === i, `W.occ=${i}`, L(o[0], o[1]))).join('')}</div>
+      <div class="opts">${OCC.map((o, i) => optRow('occ', W.occ === o.en, `pickOcc(${i})`, esc(occLabel(o.en)))).join('')}</div>
       ${errMsg('occ')}
     </div>
     <div class="group" role="radiogroup" aria-label="${L('Preferred package', 'الباقة المفضلة')}">
@@ -1052,7 +1099,7 @@ function wizardStep3() {
 
 function wizardStep4() {
   const rows = [
-    [L('Occasion', 'المناسبة'), W.occ !== '' ? L(OCC[W.occ][0], OCC[W.occ][1]) : ''],
+    [L('Occasion', 'المناسبة'), W.occ ? occLabel(W.occ) : ''],
     [L('Package', 'الباقة'), W.pkg],
     [L('Names', 'الأسماء'), W.names],
     [L('Date / time', 'التاريخ والوقت'), W.date + ' ' + W.time],
@@ -1177,7 +1224,7 @@ function validate() {
   const e = {};
   const R = L('Required', 'مطلوب');
   if (step === 1) {
-    if (W.occ === '') e.occ = R;
+    if (!W.occ) e.occ = R;
     if (!W.pkg) e.pkg = R;
   }
   if (step === 2 && photosPending) {
@@ -1216,7 +1263,9 @@ async function next() {
   }
   // Capture the completed Turnstile token BEFORE rerendering the form.
   // go() recreates the widget and clears W.turnstile_token.
-  const submission = { ...W };
+  // `occasion` is checked by name; `occ` (built-in index, else "Other") keeps an older Edge Function working.
+  const legacyOcc = OCC_BUILTIN.findIndex((o) => o.en === W.occ);
+  const submission = { ...W, occasion: W.occ, occ: legacyOcc < 0 ? 4 : legacyOcc };
   busy = true;
   go();
   try {
@@ -1341,7 +1390,7 @@ function adminDetail(r) {
           <h2 class="h-md" id="cust-h">Customer</h2>
           <dl class="grid-2" style="margin:0">
             ${dr('Name', r.name)}${dr('Email', r.email)}${dr('WhatsApp', r.wa)}
-            ${dr('Occasion · package', OCC[r.occ][0] + ' · ' + r.pkg)}${dr('Names', r.names)}
+            ${dr('Occasion · package', occEn(r.occ) + ' · ' + r.pkg)}${dr('Names', r.names)}
             ${dr('Event', [r.date, r.time, r.venue].filter(Boolean).join(' · '))}${dr('Language', r.lang)}${dr('Wanted by', r.delivery)}
           </dl>
           <div class="note-box"><div class="label-caps">Design preferences</div><p>${esc(r.prefs) || '—'}</p></div>
@@ -1425,7 +1474,7 @@ function adminList(all) {
         <tr class="r" tabindex="0" onclick="location.hash=${h}" onkeydown="if(event.key==='Enter')location.hash=${h}">
           <td><a class="ref-link" href="#admin-${esc(r.ref)}" dir="ltr">${esc(r.ref)}</a></td>
           <td>${esc(r.name)}</td>
-          <td>${esc(OCC[r.occ][0])}</td>
+          <td>${esc(occEn(r.occ))}</td>
           <td>${esc(r.date)}</td>
           <td>${badge(r.status)}</td>
           <td>${esc(r.created)}</td>
@@ -1505,6 +1554,7 @@ const adminShell = (inner, signedIn = true) => `
       <a href="#admin"${ADMIN_TAB === 'requests' ? ' aria-current="page"' : ''}>Requests</a>
       <a href="#admin-portfolio"${ADMIN_TAB === 'portfolio' ? ' aria-current="page"' : ''}>Portfolio</a>
       <a href="#admin-packages"${ADMIN_TAB === 'packages' ? ' aria-current="page"' : ''}>Packages</a>
+      <a href="#admin-occasions"${ADMIN_TAB === 'occasions' ? ' aria-current="page"' : ''}>Occasions</a>
       <a href="#admin-contact"${ADMIN_TAB === 'contact' ? ' aria-current="page"' : ''}>Contact</a>
     </nav>` : ''}
     ${signedIn ? `<button class="btn ghost" onclick="alogout()">${ico('log-out')} Sign out</button>` : '<a class="btn ghost" href="#home">Back to site</a>'}
@@ -1525,6 +1575,10 @@ function admin(id) {
   if (id === 'packages') {
     ADMIN_TAB = 'packages';
     return adminShell(packagesAdmin());
+  }
+  if (id === 'occasions') {
+    ADMIN_TAB = 'occasions';
+    return adminShell(occasionsAdmin());
   }
   if (id === 'contact') {
     ADMIN_TAB = 'contact';
@@ -1678,6 +1732,161 @@ async function pkDelete(key) {
   go();
 }
 
+/* ---------- Admin: occasion types (add / rename / hide / reorder / delete) ---------- */
+let OC_ALL = []; // admin: rows of the occasions table
+let OCA_LOADED = false;
+let OCA_ERR = '';
+let OCMSG = {}; // { [id or 'new']: { ok, t } }
+let OC_NEW = false;
+/** Site list after an admin change: the table, or the built-in list while the table is empty. */
+const ocApply = () => setOccasions(OC_ALL.length ? OC_ALL : OCC_BUILTIN);
+async function loadAdminOccasions() {
+  try {
+    const d = await sbf('/rest/v1/occasions?select=*&order=sort_order.asc,created_at.asc');
+    OC_ALL = d.map(fromOcc);
+    OCCDB = true;
+    ocApply();
+    OCA_ERR = '';
+  } catch (e) {
+    if (e.message === 'auth') return;
+    OC_ALL = [];
+    OCA_ERR = /occasions|PGRST205|42P01/.test(e.message)
+      ? 'The occasions table does not exist yet — run supabase/migrations/010_occasions.sql in Supabase first.'
+      : 'Could not load occasions (' + String(e.message).slice(0, 160) + ').';
+  }
+  OCA_LOADED = true;
+  go();
+}
+/** Portfolio pieces that use an occasion (all pieces when the admin list is loaded, else the published ones). */
+const ocUses = (en) => (PORTF_ALL.length ? PORTF_ALL : WORKS).filter((w) => occEn(w.occ) === en).length;
+
+function ocCard(o, key) {
+  const isNew = key === 'new';
+  const m = OCMSG[key];
+  const f = (id, label, input) => `<div class="field"><label for="oc-${key}-${id}">${label}</label>${input}</div>`;
+  const v = (x) => esc(x == null ? '' : x);
+  const n = isNew ? 0 : ocUses(o.en);
+  return `
+    <section class="card pad pk-card${o.active ? '' : ' pk-hidden'}">
+      <div class="pk-top"><div class="eyebrow">${isNew ? 'New occasion' : 'Occasion'}</div>${!isNew && !o.active ? '<span class="pk-tag">Hidden</span>' : ''}</div>
+      ${f('en', 'Name (English) *', `<input id="oc-${key}-en" maxlength="60" value="${v(o.en)}" placeholder="e.g. Henna night">`)}
+      ${f('ar', 'Name (Arabic)', `<input id="oc-${key}-ar" maxlength="60" dir="rtl" value="${v(o.ar)}" placeholder="مثال: ليلة الحنّة">`)}
+      <div class="pk-row">
+        ${f('sort', 'Order', `<input id="oc-${key}-sort" type="number" step="1" value="${v(o.sort)}">`)}
+      </div>
+      <label class="pk-check"><input id="oc-${key}-active" type="checkbox"${o.active ? ' checked' : ''}> Offer in the order form</label>
+      ${n ? `<p class="caption">Used by ${n} portfolio piece${n === 1 ? '' : 's'}.</p>` : ''}
+      <div class="pk-actions">
+        <button class="btn" onclick="ocSave('${key}')">${isNew ? 'Add occasion' : 'Save'}</button>
+        ${isNew ? '<button class="btn ghost" onclick="ocCancel()">Cancel</button>' : `<button class="btn ghost" onclick="ocDelete('${key}')">${ico('x')} Delete</button>`}
+      </div>
+      ${m ? `<p class="caption ${m.ok ? 'ok-text' : 'err-text'}" role="status">${esc(m.t)}</p>` : ''}
+    </section>`;
+}
+
+function occasionsAdmin() {
+  if (CONFIG.SB && !OCA_LOADED) {
+    loadAdminOccasions();
+    return '<p class="lead" role="status">Loading occasions…</p>';
+  }
+  if (!CONFIG.SB && !OC_ALL.length) OC_ALL = OCC_BUILTIN.map((o, i) => ({ ...o, id: 'demo-' + i }));
+  const nextSort = OC_ALL.reduce((m, o) => Math.max(m, o.sort || 0), 0) + 1;
+  return `
+      <div class="admin-head"><h1>Occasions</h1>${OCA_ERR ? '' : `<button class="btn" onclick="ocAdd()">${ico('plus')} Add occasion</button>`}</div>
+      <p class="body-sm">Occasions are offered in the order form and used to filter the portfolio. Untick “Offer in the order form” to hide one without deleting it.
+        Renaming or deleting an occasion does not change existing requests; they keep the name they were sent with. Renaming also renames it on portfolio pieces.</p>
+      ${OCA_ERR ? `<div class="alert error">${ico('alert-circle')}<span>${esc(OCA_ERR)}</span></div>` : ''}
+      <div class="pf-grid">
+        ${OC_NEW ? ocCard({ en: '', ar: '', active: true, sort: nextSort }, 'new') : ''}
+        ${OC_ALL.map((o) => ocCard(o, o.id)).join('')}
+      </div>`;
+}
+
+function ocAdd() {
+  OC_NEW = true;
+  go();
+  setTimeout(() => document.getElementById('oc-new-en')?.focus(), 0);
+}
+function ocCancel() {
+  OC_NEW = false;
+  delete OCMSG.new;
+  go();
+}
+/** Keep the pages in step after a rename (the database renames portfolio pieces itself). */
+function ocRenameLocal(from, to) {
+  [WORKS, PORTF_ALL].forEach((list) => list.forEach((w) => {
+    if (occEn(w.occ) === from) w.occ = to;
+  }));
+  if (W && W.occ === from) W.occ = to;
+  if (filt === from) filt = to;
+}
+
+async function ocSave(key) {
+  const val = (id) => String(document.getElementById(`oc-${key}-${id}`)?.value || '').trim();
+  const en = val('en'), ar = val('ar'), sortRaw = val('sort');
+  const active = !!document.getElementById(`oc-${key}-active`)?.checked;
+  const fail = (t) => {
+    OCMSG[key] = { ok: false, t };
+    go();
+  };
+  if (!en) return fail('English name is required.');
+  if (OC_ALL.some((o) => o.id !== key && o.en.trim().toLowerCase() === en.toLowerCase())) return fail('Another occasion already uses this name.');
+  if (sortRaw !== '' && !/^-?\d{1,6}$/.test(sortRaw)) return fail('Order must be a whole number.');
+  const body = { name_en: en, name_ar: ar, active, sort_order: sortRaw === '' ? 0 : Number(sortRaw) };
+  const old = OC_ALL.find((o) => o.id === key);
+  try {
+    let row;
+    if (!CONFIG.SB) {
+      row = fromOcc({ ...body, id: key === 'new' ? 'demo-' + Date.now() : key });
+    } else {
+      const d = await sbf(key === 'new' ? '/rest/v1/occasions' : '/rest/v1/occasions?id=eq.' + encodeURIComponent(key), {
+        method: key === 'new' ? 'POST' : 'PATCH', body: JSON.stringify(body), headers: { Prefer: 'return=representation' },
+      });
+      if (!Array.isArray(d) || !d.length) throw new Error('not saved (no permission?)');
+      row = fromOcc(d[0]);
+    }
+    OC_ALL = key === 'new' ? [...OC_ALL, row] : OC_ALL.map((o) => (o.id === key ? row : o));
+    OC_ALL.sort((a, b) => a.sort - b.sort);
+    const renamed = old && old.en !== row.en;
+    if (renamed) ocRenameLocal(old.en, row.en);
+    ocApply();
+    if (key === 'new') {
+      OC_NEW = false;
+      delete OCMSG.new;
+    }
+    OCMSG[row.id] = {
+      ok: true,
+      t: key === 'new' ? 'Occasion added ✓' : renamed ? `Saved ✓ — renamed from “${old.en}”. Existing requests keep the old name.` : 'Saved ✓',
+    };
+  } catch (e) {
+    if (e.message === 'auth') return;
+    return fail('Not saved: ' + (/duplicate|occasions_name_en_key|23505/.test(e.message) ? 'another occasion already uses this name.' : friendlyDbError(e.message)));
+  }
+  go();
+}
+
+async function ocDelete(key) {
+  const o = OC_ALL.find((x) => x.id === key);
+  if (!o) return;
+  const n = ocUses(o.en);
+  const used = n ? `\n\n${n} portfolio piece${n === 1 ? ' uses' : 's use'} it and will keep the name “${o.en}” (without the Arabic name) — change their occasion first if needed.` : '';
+  if (!confirm(`Delete the occasion “${o.en}”? It will disappear from the order form.\nExisting requests keep the name “${o.en}”. This cannot be undone.${used}\n\nTip: untick “Offer in the order form” to hide it instead.`)) return;
+  try {
+    if (CONFIG.SB) {
+      const d = await sbf('/rest/v1/occasions?id=eq.' + encodeURIComponent(key), { method: 'DELETE', headers: { Prefer: 'return=representation' } });
+      if (!Array.isArray(d) || !d.length) throw new Error('not deleted (no permission?)');
+    }
+    OC_ALL = OC_ALL.filter((x) => x.id !== key);
+    ocApply();
+    if (W && W.occ === o.en) W.occ = '';
+    delete OCMSG[key];
+  } catch (e) {
+    if (e.message === 'auth') return;
+    OCMSG[key] = { ok: false, t: 'Not deleted: ' + friendlyDbError(e.message) };
+  }
+  go();
+}
+
 /* ---------- Admin: contact details ---------- */
 let CTMSG = null;
 const CT_FIELDS = [
@@ -1772,7 +1981,7 @@ function portfolioAdmin() {
           <article class="card pf-item${w.published ? '' : ' hidden-item'}">
             <img class="pf-thumb" src="${esc(w.inv)}" alt="" loading="lazy">
             <div class="pf-meta">
-              <div class="eyebrow">${esc(OCC[w.occ] ? OCC[w.occ][0] : '')}</div>
+              <div class="eyebrow">${esc(occEn(w.occ))}</div>
               <h3 class="h-sm">${esc(w.t[0])}</h3>
               <p class="caption" dir="rtl">${esc(w.t[1])}</p>
               <span class="badge ${w.published ? 'st-approved' : 'st-cancelled'}">${w.published ? 'Published' : 'Hidden'}</span>
@@ -1798,12 +2007,14 @@ function portfolioEditor(key) {
     PE = {
       key, uuid: w ? w.uuid : null,
       d: w ? { slug: w.id, occ: w.occ, te: w.t[0], ta: w.t[1] === w.t[0] ? '' : w.t[1], se: w.s[0], sa: w.s[1] === w.s[0] ? '' : w.s[1], published: w.published, sort: w.sort }
-           : { slug: '', occ: 2, te: '', ta: '', se: '', sa: '', published: true, sort: (PORTF_ALL.reduce((m, x) => Math.max(m, x.sort), 0) || 0) + 1 },
+           : { slug: '', occ: (OCC.find((o) => o.en === 'Wedding') || OCC[0] || OCC_BUILTIN[2]).en, te: '', ta: '', se: '', sa: '', published: true, sort: (PORTF_ALL.reduce((m, x) => Math.max(m, x.sort), 0) || 0) + 1 },
       old: w ? { inv: w.invPath, dress: w.dressPath } : { inv: '', dress: '' },
       inv: null, dress: null, removeDress: false, busy: false, err: '',
     };
   }
   const d = PE.d;
+  PE_OCC = OCC_ALL.map((o) => o.en);
+  if (d.occ && !PE_OCC.includes(occEn(d.occ))) PE_OCC.push(occEn(d.occ));
   const invSrc = PE.inv || (w && w.inv) || '';
   const dressSrc = PE.removeDress ? '' : PE.dress || (w && w.dress) || '';
   const tf = (id, label, val, attrs = '') => `<div class="field"><label for="${id}">${label}</label><input id="${id}" value="${esc(val)}" ${attrs}></div>`;
@@ -1819,7 +2030,10 @@ function portfolioEditor(key) {
           </div>
           <div class="row2">
             <div class="field"><label for="pe-occ">Occasion</label>
-              <select id="pe-occ" onchange="PE.d.occ=Number(this.value)">${OCC.map((o, i) => `<option value="${i}" ${d.occ === i ? 'selected' : ''}>${o[0]} · ${o[1]}</option>`).join('')}</select>
+              <select id="pe-occ" onchange="PE.d.occ=PE_OCC[this.value]">${PE_OCC.map((k, i) => {
+                const o = occFind(k);
+                return `<option value="${i}" ${occEn(d.occ) === k ? 'selected' : ''}>${esc(k)}${o && o.ar ? ' · ' + esc(o.ar) : ''}${o && !o.active ? ' (hidden)' : ''}</option>`;
+              }).join('')}</select>
             </div>
             ${tf('pe-slug', 'Web address name', d.slug, 'maxlength="40" dir="ltr" oninput="PE.slugTouched=true;PE.d.slug=this.value.toLowerCase()" aria-describedby="pe-slug-help"')}
           </div>
@@ -1922,7 +2136,10 @@ async function peSave() {
     let dressPath = PE.removeDress ? null : PE.old.dress || null;
     if (PE.dress) { dressPath = await uploadPortfolioImage(d.slug, PE.dress); uploaded.push(dressPath); }
     const row = {
-      slug: d.slug, occasion: d.occ, title_en: d.te.trim(), title_ar: d.ta.trim(),
+      slug: d.slug,
+      // After migration 010 the column holds the occasion name; before it, a number 0–4.
+      occasion: OCCDB ? occEn(d.occ) : Math.max(0, OCC_BUILTIN.findIndex((o) => o.en === occEn(d.occ))),
+      title_en: d.te.trim(), title_ar: d.ta.trim(),
       story_en: d.se.trim(), story_ar: d.sa.trim(), invitation_path: invPath, dress_path: dressPath,
       published: !!d.published, sort_order: Number(d.sort) || 0,
     };
@@ -2298,3 +2515,4 @@ go();
 loadPortfolio();
 loadPackages();
 loadContact();
+loadOccasions();
