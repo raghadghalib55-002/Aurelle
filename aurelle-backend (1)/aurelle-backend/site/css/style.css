@@ -535,6 +535,19 @@ tr.r:hover td { background: var(--bg); }
 .ct-card { display: flex; flex-direction: column; gap: var(--s6); max-width: 880px; }
 .ct-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5) var(--s6); }
 @media (max-width: 760px) { .ct-grid { grid-template-columns: 1fr; } }
+/* Admin: delete request */
+.icon-btn { width: 36px; height: 36px; display: inline-grid; place-items: center; border: 0; border-radius: var(--r-md); background: transparent; cursor: pointer; padding: 0; flex-shrink: 0; }
+.icon-btn:hover { background: #f8e6e4; }
+.alert .icon-btn { margin-inline-start: auto; width: 28px; height: 28px; margin-block: -3px; }
+.alert .icon-btn:hover { background: rgba(0, 0, 0, 0.05); }
+td.td-act { width: 52px; padding-inline: var(--s2); text-align: end; }
+tr.r .icon-btn.del { opacity: .55; }
+tr.r:hover .icon-btn.del, tr.r .icon-btn.del:focus-visible { opacity: 1; }
+.danger-zone { display: flex; gap: var(--s4); align-items: center; justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: var(--s6); }
+.danger-zone > div { flex: 1; min-width: 200px; }
+.btn.secondary.danger { color: var(--text-error); border-color: #e9c3bf; }
+.btn.secondary.danger:hover { background: #f8e6e4; border-color: var(--line-error); }
+
 /* Public contact list (FAQ & Contact) */
 .contact-list { display: flex; flex-direction: column; gap: var(--s3); margin-top: var(--s3); }
 .contact-row { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s4); background: var(--bg-canvas); border: 1px solid var(--line); border-radius: var(--r-md); text-decoration: none; color: var(--text); max-width: 420px; }

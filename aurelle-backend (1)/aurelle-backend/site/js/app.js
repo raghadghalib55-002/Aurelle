@@ -1406,6 +1406,10 @@ function adminDetail(r) {
             <div id="paymsg" class="alert error" role="alert"></div>
           </div>
           <p class="caption">Previews, final files and portfolio uploads: wire to storage before launch.</p>
+          <div class="danger-zone">
+            <div><div class="group-label">Delete this request</div><p class="caption">Removes the request, its payments, history and dress photos permanently — for test orders or duplicates.</p></div>
+            <button class="btn secondary danger" type="button" onclick="delReq(${R})">${ico('trash')} Delete request</button>
+          </div>
         </section>
       </div>`;
 }
@@ -1425,14 +1429,16 @@ function adminList(all) {
           <td>${esc(r.date)}</td>
           <td>${badge(r.status)}</td>
           <td>${esc(r.created)}</td>
+          <td class="td-act"><button class="icon-btn del" type="button" title="Delete request" aria-label="Delete request ${esc(r.ref)}" onclick="event.stopPropagation();delReq(${jsAttr(r.ref)})" onkeydown="event.stopPropagation()">${ico('trash')}</button></td>
         </tr>`;
-    }).join('') || '<tr><td colspan="6">No matching requests.</td></tr>';
+    }).join('') || '<tr><td colspan="7">No matching requests.</td></tr>';
   return `
       <div class="admin-head">
         <h1>Requests</h1>
         <span class="count">${l.length} of ${all.length}</span>
       </div>
       ${LOADERR ? `<div class="alert error" role="alert">${ico('alert-circle')}<span>${esc(LOADERR)}</span></div>` : ''}
+      ${REQMSG ? `<div class="alert ${REQMSG.ok ? 'success' : 'error'}" role="status">${ico(REQMSG.ok ? 'check-circle' : 'alert-circle')}<span>${esc(REQMSG.t)}</span><button class="icon-btn" type="button" aria-label="Dismiss" onclick="REQMSG=null;go()">${ico('x')}</button></div>` : ''}
       <div class="toolbar">
         <div class="field"><label for="sq">Search</label><div class="control">${ico('search', 'ico')}<input id="sq" placeholder="Reference, name or email" value="${esc(q)}" oninput="q=this.value;go('sq')"></div></div>
         <div class="field sel"><label for="sfl">Status</label>
@@ -1444,10 +1450,48 @@ function adminList(all) {
       </div>
       <div class="tbl">
         <table>
-          <thead><tr><th>Reference</th><th>Customer</th><th>Occasion</th><th>Event date</th><th>Status</th><th>Submitted</th></tr></thead>
+          <thead><tr><th>Reference</th><th>Customer</th><th>Occasion</th><th>Event date</th><th>Status</th><th>Submitted</th><th><span class="sr-only">Delete</span></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
+}
+
+/* ---------- Admin: permanently delete a request (e.g. test orders) ---------- */
+let REQMSG = null; // { ok, t } shown above the requests list
+async function delReq(ref) {
+  const r = Svc.all().find((x) => x.ref === ref);
+  if (!r) return;
+  const pays = r.payments.length ? `\n\nIt has ${r.payments.length} recorded payment(s) — these will be deleted too.` : '';
+  if (!confirm(`Delete request ${ref} permanently?\n\nThis removes the request, its payments, its history and its dress photos. This cannot be undone.${pays}`)) return;
+  try {
+    if (CONFIG.SB) {
+      const paths = await sbf('/rest/v1/rpc/admin_delete_request', { method: 'POST', body: JSON.stringify({ p_ref: ref }) });
+      ROWS = ROWS.filter((x) => x.ref !== ref);
+      let photoNote = '';
+      if (Array.isArray(paths) && paths.length) {
+        try {
+          await sbf('/storage/v1/object/dress-photos', { method: 'DELETE', body: JSON.stringify({ prefixes: paths }) });
+        } catch (e) {
+          if (e.message === 'auth') return;
+          photoNote = ' The dress photos could not be removed from storage — delete them in Supabase > Storage > dress-photos.';
+        }
+      }
+      REQMSG = { ok: !photoNote, t: `Request ${ref} deleted.` + photoNote };
+    } else {
+      Svc.save(Svc.all().filter((x) => x.ref !== ref));
+      REQMSG = { ok: true, t: `Request ${ref} deleted.` };
+    }
+  } catch (e) {
+    if (e.message === 'auth') return;
+    REQMSG = {
+      ok: false,
+      t: `Request ${ref} was not deleted: ` + (/admin_delete_request|PGRST202|42883/.test(e.message)
+        ? 'run supabase/migrations/009_delete_requests.sql in Supabase first.'
+        : friendlyDbError(e.message)),
+    };
+  }
+  if (location.hash !== '#admin') location.hash = '#admin';
+  else go();
 }
 
 /** Admin pages: admin bar + body. */
